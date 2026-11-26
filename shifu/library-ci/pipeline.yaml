@@ -1,0 +1,143 @@
+pipeline:
+  name: library-ci
+  identifier: library_ci
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  description: |
+    Checks out an existing Git tag, runs the selected Gradle library's check task,
+    and stages its Maven publication in the CI workspace.
+  variables:
+    - name: libraryRepository
+      type: String
+      description: Repository name under the GitHub connector account, for example sharedlib.
+      value: <+input>
+    - name: libraryName
+      type: String
+      description: Gradle module or root project name, also used as the Maven artifact ID.
+      value: <+input>
+    - name: libraryVersionTag
+      type: String
+      description: Existing Git tag, for example v1.0.0 or 1.0.0.
+      value: <+input>
+  stages:
+    - stage:
+        name: Verify and package library
+        identifier: VerifyAndPackageLibrary
+        type: CI
+        spec:
+          cloneCodebase: false
+          delegateSelectors:
+            - linux-amd64
+          sharedPaths:
+            - /tmp/library-ci
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout library tag
+                  identifier: CheckoutLibraryTag
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: <+pipeline.variables.libraryRepository>
+                    build:
+                      type: tag
+                      spec:
+                        tag: <+pipeline.variables.libraryVersionTag>
+                    cloneDirectory: /tmp/library-ci/source
+              - step:
+                  name: Verify and stage Maven publication
+                  identifier: VerifyAndStageMavenPublication
+                  type: Run
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: eclipse-temurin:25-jdk
+                    shell: Bash
+                    envVariables:
+                      LIBRARY_NAME: <+pipeline.variables.libraryName>
+                      LIBRARY_VERSION_TAG: <+pipeline.variables.libraryVersionTag>
+                    command: |
+                      set -euo pipefail
+
+                      if [[ ! "$LIBRARY_NAME" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+                        echo "libraryName must be a lowercase Gradle project name and Maven artifact ID." >&2
+                        exit 1
+                      fi
+                      if [[ ! "$LIBRARY_VERSION_TAG" =~ ^v?[0-9]+(\.[0-9]+)+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]; then
+                        echo "libraryVersionTag must be a version such as v1.0.0 or v1.0.0-rc.1." >&2
+                        exit 1
+                      fi
+
+                      export LIBRARY_MAVEN_VERSION="${LIBRARY_VERSION_TAG#v}"
+                      cd /tmp/library-ci/source
+                      test -f gradlew || { echo "Gradle Wrapper not found at the repository root." >&2; exit 1; }
+                      export LIBRARY_STAGING_DIR
+                      LIBRARY_STAGING_DIR="$(mktemp -d /tmp/library-ci/maven.XXXXXX)"
+                      ci_init="$(mktemp -d)/library-ci.gradle"
+
+                      cat > "$ci_init" <<'GRADLE'
+                      import org.gradle.api.publish.maven.MavenPublication
+
+                      def libraryName = System.getenv('LIBRARY_NAME')
+                      def expectedVersion = System.getenv('LIBRARY_MAVEN_VERSION')
+                      def stagingDirectory = System.getenv('LIBRARY_STAGING_DIR')
+                      def stagingRepository = 'LibraryCiStaging'
+
+                      gradle.beforeProject { project ->
+                          if (project.path == ":$libraryName" ||
+                                  (project == project.rootProject && project.name == libraryName)) {
+                              project.pluginManager.withPlugin('maven-publish') {
+                                  project.publishing.repositories.maven {
+                                      name = stagingRepository
+                                      url = project.uri(stagingDirectory)
+                                  }
+                              }
+                          }
+                      }
+
+                      gradle.projectsEvaluated {
+                          def root = gradle.rootProject
+                          def library = root.findProject(":$libraryName")
+                          if (library == null && root.name == libraryName) {
+                              library = root
+                          }
+                          if (library == null || !library.pluginManager.hasPlugin('maven-publish')) {
+                              throw new GradleException("No Gradle project '$libraryName' with maven-publish.")
+                          }
+
+                          def publications = library.publishing.publications.withType(MavenPublication)
+                                  .findAll { it.artifactId == libraryName }
+                          if (publications.size() != 1) {
+                              throw new GradleException("Expected one Maven publication for '$libraryName'.")
+                          }
+                          def publication = publications.first()
+                          if (publication.version != expectedVersion) {
+                              throw new GradleException(
+                                  "Tag expects Maven version '$expectedVersion', but the publication declares '${publication.version}'.")
+                          }
+
+                          def check = library.tasks.named('check')
+                          def stage = library.tasks.named(
+                                  "publish${publication.name.capitalize()}PublicationTo${stagingRepository}Repository")
+                          stage.configure { dependsOn(check) }
+                          root.tasks.register('verifyAndStageLibrary') {
+                              dependsOn(stage)
+                              doLast {
+                                  logger.lifecycle("Staged ${publication.groupId}:${publication.artifactId}:${publication.version} in $stagingDirectory")
+                              }
+                          }
+                      }
+                      GRADLE
+
+                      bash ./gradlew --no-daemon --no-configuration-cache --console=plain \
+                        --init-script "$ci_init" :verifyAndStageLibrary
+                    reports:
+                      type: JUnit
+                      spec:
+                        paths:
+                          - /tmp/library-ci/source/**/build/test-results/*/TEST-*.xml
