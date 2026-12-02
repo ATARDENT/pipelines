@@ -69,3 +69,7 @@ pipeline:
                       sleep $SLEEP_TIME
         delegateSelectors:
           - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
