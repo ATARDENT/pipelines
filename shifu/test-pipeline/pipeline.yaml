@@ -15,7 +15,8 @@ pipeline:
             arch: Arm64
           runtime:
             type: Docker
-            spec: {}
+            spec:
+              harnessImageConnectorRef: dockerhubconnector
           execution:
             steps:
               - step:
