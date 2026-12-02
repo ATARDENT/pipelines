@@ -11,8 +11,8 @@ pipeline:
         spec:
           cloneCodebase: false
           platform:
-            os: Linux
-            arch: Amd64
+            os: MacOS
+            arch: Arm64
           runtime:
             type: Docker
             spec: {}
