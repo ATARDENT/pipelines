@@ -1,24 +1,46 @@
 pipeline:
-  name: library-ci
+  name: Library CI
   identifier: library_ci
   projectIdentifier: Project_Shifu
   orgIdentifier: default
-  description: |
-    Checks out an existing Git tag, runs the selected Gradle library's check task,
-    and stages its Maven publication in the CI workspace.
+  description: Checks a Gradle library repository by branch and stages its Maven publications.
   variables:
     - name: libraryRepository
       type: String
-      description: Repository name under the GitHub connector account, for example sharedlib.
       value: <+input>
-    - name: libraryName
+    - name: libraryBranch
       type: String
-      description: Gradle module or root project name, also used as the Maven artifact ID.
       value: <+input>
-    - name: libraryVersionTag
+    - name: publishPackages
       type: String
-      description: Existing Git tag, for example v1.0.0 or 1.0.0.
-      value: <+input>
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: strictQuality
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: coverageMinimum
+      type: String
+      value: <+input>.default(report)
+    - name: obfuscate
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: uploadArtifacts
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: artifactConnector
+      type: String
+      value: <+input>.default(libraryArtifactsAws)
+    - name: artifactBucket
+      type: String
+      value: <+input>.default(library-ci-artifacts)
+    - name: artifactRegion
+      type: String
+      value: <+input>.default(ap-southeast-1)
+    - name: snapshotPublishBranches
+      type: String
+      value: ""
+    - name: packagesRepository
+      type: String
+      value: sharedlib
   stages:
     - stage:
         name: Verify and package library
@@ -27,117 +49,385 @@ pipeline:
         spec:
           cloneCodebase: false
           delegateSelectors:
-            - linux-amd64
+            - macos-arm64
           sharedPaths:
             - /tmp/library-ci
           platform:
-            os: Linux
-            arch: Amd64
+            os: MacOS
+            arch: Arm64
           runtime:
             type: Docker
             spec: {}
           execution:
             steps:
               - step:
-                  name: Checkout library tag
-                  identifier: CheckoutLibraryTag
+                  name: Validate repository and branch
+                  identifier: ValidateInputs
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      LIBRARY_REPOSITORY: <+pipeline.variables.libraryRepository>
+                      LIBRARY_BRANCH: <+pipeline.variables.libraryBranch>
+                      LIBRARY_PUBLISH: <+pipeline.variables.publishPackages>
+                      LIBRARY_SNAPSHOT_BRANCHES: <+pipeline.variables.snapshotPublishBranches>
+                      LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
+                      LIBRARY_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
+                    command: |
+                      set -euo pipefail
+                      [[ "$LIBRARY_REPOSITORY" =~ ^[a-z0-9][a-z0-9._-]*$ ]]
+                      [[ -n "$LIBRARY_BRANCH" && "$LIBRARY_BRANCH" != refs/* && "$LIBRARY_BRANCH" != -* ]]
+                      git check-ref-format "refs/heads/$LIBRARY_BRANCH"
+                      if [[ "$LIBRARY_PUBLISH" == true ]]; then
+                          if [[ "$LIBRARY_REPOSITORY" != sharedlib || "$LIBRARY_QUALITY_STRICT" != true ||
+                                ! "$LIBRARY_COVERAGE_MINIMUM" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]]; then
+                              echo "Publishing requires the sharedlib profile, strict quality checks and a positive coverage threshold." >&2
+                              exit 1
+                          fi
+                          read -r -a snapshot_branches <<< "$LIBRARY_SNAPSHOT_BRANCHES"
+                          if [[ "$LIBRARY_BRANCH" != main ]]; then
+                              for allowed_branch in "${snapshot_branches[@]}"; do
+                                  if [[ "$allowed_branch" == "$LIBRARY_BRANCH" ]]; then exit 0; fi
+                              done
+                              echo "This branch is outside the snapshot publishing policy." >&2
+                              exit 1
+                          fi
+                      fi
+              - step:
+                  name: Checkout library branch
+                  identifier: CheckoutLibraryBranch
                   type: GitClone
                   spec:
                     connectorRef: githubconnector
                     repoName: <+pipeline.variables.libraryRepository>
                     build:
-                      type: tag
+                      type: branch
                       spec:
-                        tag: <+pipeline.variables.libraryVersionTag>
+                        branch: <+pipeline.variables.libraryBranch>
+                    depth: 1
                     cloneDirectory: /tmp/library-ci/source
               - step:
-                  name: Verify and stage Maven publication
-                  identifier: VerifyAndStageMavenPublication
+                  name: Checkout pipeline tools
+                  identifier: CheckoutPipelineTools
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+                    depth: 1
+                    cloneDirectory: /tmp/library-ci/tools-source
+              - step:
+                  name: Record build inputs and commit
+                  identifier: PrepareBuild
                   type: Run
+                  timeout: 15m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: eclipse-temurin:25-jdk
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
                     shell: Bash
                     envVariables:
-                      LIBRARY_NAME: <+pipeline.variables.libraryName>
-                      LIBRARY_VERSION_TAG: <+pipeline.variables.libraryVersionTag>
+                      LIBRARY_REPOSITORY: <+pipeline.variables.libraryRepository>
+                      LIBRARY_BRANCH: <+pipeline.variables.libraryBranch>
+                      LIBRARY_PUBLISH: <+pipeline.variables.publishPackages>
+                      LIBRARY_SNAPSHOT_BRANCHES: <+pipeline.variables.snapshotPublishBranches>
+                      LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
+                      LIBRARY_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
+                      LIBRARY_RUN_ID: <+pipeline.sequenceId>
                     command: |
                       set -euo pipefail
-
-                      if [[ ! "$LIBRARY_NAME" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
-                        echo "libraryName must be a lowercase Gradle project name and Maven artifact ID." >&2
-                        exit 1
-                      fi
-                      if [[ ! "$LIBRARY_VERSION_TAG" =~ ^v?[0-9]+(\.[0-9]+)+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]; then
-                        echo "libraryVersionTag must be a version such as v1.0.0 or v1.0.0-rc.1." >&2
-                        exit 1
-                      fi
-
-                      export LIBRARY_MAVEN_VERSION="${LIBRARY_VERSION_TAG#v}"
-                      cd /tmp/library-ci/source
-                      test -f gradlew || { echo "Gradle Wrapper not found at the repository root." >&2; exit 1; }
-                      export LIBRARY_STAGING_DIR
-                      LIBRARY_STAGING_DIR="$(mktemp -d /tmp/library-ci/maven.XXXXXX)"
-                      ci_init="$(mktemp -d)/library-ci.gradle"
-
-                      cat > "$ci_init" <<'GRADLE'
-                      import org.gradle.api.publish.maven.MavenPublication
-
-                      def libraryName = System.getenv('LIBRARY_NAME')
-                      def expectedVersion = System.getenv('LIBRARY_MAVEN_VERSION')
-                      def stagingDirectory = System.getenv('LIBRARY_STAGING_DIR')
-                      def stagingRepository = 'LibraryCiStaging'
-
-                      gradle.beforeProject { project ->
-                          if (project.path == ":$libraryName" ||
-                                  (project == project.rootProject && project.name == libraryName)) {
-                              project.pluginManager.withPlugin('maven-publish') {
-                                  project.publishing.repositories.maven {
-                                      name = stagingRepository
-                                      url = project.uri(stagingDirectory)
-                                  }
-                              }
-                          }
-                      }
-
-                      gradle.projectsEvaluated {
-                          def root = gradle.rootProject
-                          def library = root.findProject(":$libraryName")
-                          if (library == null && root.name == libraryName) {
-                              library = root
-                          }
-                          if (library == null || !library.pluginManager.hasPlugin('maven-publish')) {
-                              throw new GradleException("No Gradle project '$libraryName' with maven-publish.")
-                          }
-
-                          def publications = library.publishing.publications.withType(MavenPublication)
-                                  .findAll { it.artifactId == libraryName }
-                          if (publications.size() != 1) {
-                              throw new GradleException("Expected one Maven publication for '$libraryName'.")
-                          }
-                          def publication = publications.first()
-                          if (publication.version != expectedVersion) {
-                              throw new GradleException(
-                                  "Tag expects Maven version '$expectedVersion', but the publication declares '${publication.version}'.")
-                          }
-
-                          def check = library.tasks.named('check')
-                          def stage = library.tasks.named(
-                                  "publish${publication.name.capitalize()}PublicationTo${stagingRepository}Repository")
-                          stage.configure { dependsOn(check) }
-                          root.tasks.register('verifyAndStageLibrary') {
-                              dependsOn(stage)
-                              doLast {
-                                  logger.lifecycle("Staged ${publication.groupId}:${publication.artifactId}:${publication.version} in $stagingDirectory")
-                              }
-                          }
-                      }
-                      GRADLE
-
-                      bash ./gradlew --no-daemon --no-configuration-cache --console=plain \
-                        --init-script "$ci_init" :verifyAndStageLibrary
+                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py prepare
+              - parallel:
+                  - step:
+                      name: Provision Trivy database
+                      identifier: ProvisionTrivy
+                      type: Run
+                      timeout: 15m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                        shell: Sh
+                        command: |
+                          set -eu
+                          trivy --version
+                          trivy --cache-dir /tmp/library-ci/trivy-cache image --download-db-only
+                  - step:
+                      name: Provision Semgrep
+                      identifier: ProvisionSemgrep
+                      type: Run
+                      timeout: 15m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                        shell: Sh
+                        command: |
+                          set -eu
+                          semgrep --version
+                          test -s /tmp/library-ci/tools-source/x/library-ci/policy/semgrep.yaml
+                  - step:
+                      name: Install Qlty CLI
+                      identifier: InstallQlty
+                      type: Run
+                      timeout: 15m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                        shell: Bash
+                        command: |
+                          bash /tmp/library-ci/tools-source/x/library-ci/scripts/install-qlty.sh
+              - step:
+                  name: Resolve Gradle dependency inventory
+                  identifier: DependencyInventory
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+                      bash /tmp/library-ci/tools-source/x/library-ci/scripts/gradle-step.sh inventory
+              - step:
+                  name: Validate scan inputs
+                  identifier: ValidateInventory
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py verify-inventory
+              - parallel:
+                  - step:
+                      name: Scan dependencies with Trivy
+                      identifier: TrivySCA
+                      type: Run
+                      timeout: 15m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                        shell: Sh
+                        envVariables:
+                          LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
+                        command: |
+                          set -eu
+                          result=0
+                          for input in /tmp/library-ci/reports/sca*.json; do
+                              name=$(basename "$input" .json)
+                              status=0
+                              trivy --cache-dir /tmp/library-ci/trivy-cache sbom --severity HIGH,CRITICAL --exit-code 42 \
+                                  --format json --output "/tmp/library-ci/reports/trivy-$name.json" "$input" || status=$?
+                              case "$status" in
+                                  0) ;;
+                                  42)
+                                      printf 'Trivy reported HIGH or CRITICAL findings in %s.\n' "$name"
+                                      if [ "$LIBRARY_QUALITY_STRICT" = true ]; then result=1; fi
+                                      ;;
+                                  *) result=1 ;;
+                              esac
+                          done
+                          exit "$result"
+                  - step:
+                      name: Scan branch source with Semgrep
+                      identifier: SemgrepSAST
+                      type: Run
+                      timeout: 15m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                        shell: Sh
+                        envVariables:
+                          LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
+                        command: |
+                          set -eu
+                          cd /tmp/library-ci/source
+                          set --
+                          if [ "$LIBRARY_QUALITY_STRICT" = true ]; then set -- --error; fi
+                          semgrep scan --metrics off --disable-version-check --strict "$@" \
+                              --config /tmp/library-ci/tools-source/x/library-ci/policy/semgrep.yaml \
+                              --json-output /tmp/library-ci/reports/semgrep.json .
+              - step:
+                  name: Run Java checks and coverage
+                  identifier: JavaChecks
+                  type: Run
+                  timeout: 25m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                    shell: Bash
+                    envVariables:
+                      LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
+                      LIBRARY_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
+                    command: |
+                      set -euo pipefail
+                      bash /tmp/library-ci/tools-source/x/library-ci/scripts/gradle-step.sh check
                     reports:
                       type: JUnit
                       spec:
                         paths:
                           - /tmp/library-ci/source/**/build/test-results/*/TEST-*.xml
+              - step:
+                  name: Run Qlty code checks
+                  identifier: QltyChecks
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                    shell: Bash
+                    envVariables:
+                      LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
+                    command: |
+                      set -euo pipefail
+                      cd /tmp/library-ci/source
+                      if [[ ! -f .qlty/qlty.toml ]]; then
+                          mkdir -p .qlty
+                          cp /tmp/library-ci/tools-source/x/library-ci/policy/qlty.toml .qlty/qlty.toml
+                      fi
+                      export QLTY_TELEMETRY=off
+                      args=(--all --no-fix --no-cache --no-progress)
+                      if [[ "$LIBRARY_QUALITY_STRICT" == true ]]; then
+                          args+=(--fail-level high)
+                      else
+                          args+=(--no-fail)
+                      fi
+                      /tmp/library-ci/tools/qlty check "${args[@]}" 2>&1 | tee /tmp/library-ci/reports/qlty.txt
+              - step:
+                  name: Generate release SBOM documents
+                  identifier: GenerateSBOM
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py release-sboms
+              - step:
+                  name: Validate CycloneDX SBOMs
+                  identifier: ValidateSBOM
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: cyclonedx/cyclonedx-cli:0.29.2@sha256:127e759917faa7dd2f2674d4039e67184ed2c2783a567c743dc4fd2f1414e40e
+                    shell: Sh
+                    command: |
+                      set -eu
+                      for input in /tmp/library-ci/reports/sbom-*.json; do
+                          cyclonedx validate --input-file "$input" --input-version v1_6 --fail-on-errors
+                      done
+              - step:
+                  name: Build library and stage Maven publications
+                  identifier: BuildLibrary
+                  type: Run
+                  timeout: 25m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                    shell: Bash
+                    envVariables:
+                      LIBRARY_OBFUSCATE: <+pipeline.variables.obfuscate>
+                    command: |
+                      set -euo pipefail
+                      bash /tmp/library-ci/tools-source/x/library-ci/scripts/gradle-step.sh build
+              - step:
+                  name: Name the combined JAR and verify staged files
+                  identifier: PrepareArtifacts
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py package
+              - parallel:
+                  - step:
+                      name: Register library ID pending
+                      identifier: RegisterLibrary
+                      type: Run
+                      timeout: 15m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                        shell: Bash
+                        command: |
+                          printf '%s\n' 'Index registration pending.'
+                  - stepGroup:
+                      name: Publish Maven packages
+                      identifier: PublishMavenPackages
+                      when:
+                        stageStatus: Success
+                        condition: <+pipeline.variables.publishPackages> == "true"
+                      steps:
+                        - step:
+                            name: Checkout trusted publisher
+                            identifier: CheckoutPublisher
+                            type: GitClone
+                            spec:
+                              connectorRef: githubconnector
+                              repoName: pipelines
+                              build:
+                                type: branch
+                                spec:
+                                  branch: main
+                              depth: 1
+                              cloneDirectory: /tmp/library-ci/publish-source
+                        - step:
+                            name: Publish verified artifacts to GitHub Packages
+                            identifier: PublishGitHubPackages
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d237
+                              shell: Bash
+                              envVariables:
+                                PACKAGE_REPOSITORY: <+pipeline.variables.packagesRepository>
+                                GITHUB_PACKAGES_USERNAME: <+secrets.getValue("githubPackagesUsername")>
+                                GITHUB_PACKAGES_TOKEN: <+secrets.getValue("githubPackagesToken")>
+                              command: |
+                                set -euo pipefail
+                                [[ "$PACKAGE_REPOSITORY" =~ ^[a-z0-9][a-z0-9._-]*$ ]]
+                                java -cp '/usr/share/maven/lib/*' /tmp/library-ci/publish-source/x/library-ci/scripts/Publish.java \
+                                    /tmp/library-ci/staged-maven /tmp/library-ci/publish.tsv "https://maven.pkg.github.com/atardent/$PACKAGE_REPOSITORY"
+              - step:
+                  name: Collect the CI artifact and available reports
+                  identifier: CollectReports
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      RUN_NUMBER: <+pipeline.sequenceId>
+                    command: |
+                      set -euo pipefail
+                      mkdir -p /tmp/library-ci/artifact-export /tmp/library-ci/dist /tmp/library-ci/reports
+                      tar -C /tmp/library-ci -czf "/tmp/library-ci/artifact-export/library-ci-$RUN_NUMBER.tar.gz" dist reports
+                  when:
+                    stageStatus: All
+                    condition: <+pipeline.variables.uploadArtifacts> == "true"
+              - step:
+                  name: Upload CI artifact bundle to S3
+                  identifier: UploadCIArtifacts
+                  type: S3Upload
+                  spec:
+                    connectorRef: <+pipeline.variables.artifactConnector>
+                    bucket: <+pipeline.variables.artifactBucket>
+                    region: <+pipeline.variables.artifactRegion>
+                    sourcePath: /tmp/library-ci/artifact-export/library-ci-<+pipeline.sequenceId>.tar.gz
+                  when:
+                    stageStatus: All
+                    condition: <+pipeline.variables.uploadArtifacts> == "true"

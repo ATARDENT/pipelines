@@ -1,0 +1,25 @@
+rules:
+  - id: java-concatenated-sql
+    languages: [java]
+    severity: ERROR
+    message: Bind SQL parameters with a prepared statement.
+    pattern-either:
+      - pattern: $STMT.executeQuery($X + $Y)
+      - pattern: $STMT.executeUpdate($X + $Y)
+      - pattern: $STMT.execute($X + $Y)
+  - id: java-insecure-cipher-mode
+    languages: [java]
+    severity: ERROR
+    message: Use authenticated encryption such as AES-GCM.
+    patterns:
+      - pattern: javax.crypto.Cipher.getInstance("$MODE", ...)
+      - metavariable-regex:
+          metavariable: $MODE
+          regex: (?i)^(DES(?:ede)?(?:/.*)?|AES/ECB(?:/.*)?)$
+  - id: java-dangerous-xml-dtd
+    languages: [java]
+    severity: ERROR
+    message: Keep external XML entity resolution disabled.
+    pattern-either:
+      - pattern: $FACTORY.setFeature("http://xml.org/sax/features/external-general-entities", true)
+      - pattern: $FACTORY.setFeature("http://xml.org/sax/features/external-parameter-entities", true)
