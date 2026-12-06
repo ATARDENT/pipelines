@@ -57,8 +57,6 @@ pipeline:
             value: /tmp
         spec:
           cloneCodebase: false
-          sharedPaths:
-            - /tmp/library-ci
           platform:
             os: MacOS
             arch: Arm64
@@ -115,7 +113,7 @@ pipeline:
                       spec:
                         branch: <+pipeline.variables.libraryBranch>
                     depth: 1
-                    cloneDirectory: /tmp/library-ci/source
+                    cloneDirectory: library-ci/source
               - step:
                   name: Checkout pipeline tools
                   identifier: CheckoutPipelineTools
@@ -128,7 +126,7 @@ pipeline:
                       spec:
                         branch: main
                     depth: 1
-                    cloneDirectory: /tmp/library-ci/tools-source
+                    cloneDirectory: library-ci/tools-source
               - step:
                   name: Record build inputs and commit
                   identifier: PrepareBuild
@@ -148,7 +146,8 @@ pipeline:
                       LIBRARY_RUN_ID: <+pipeline.sequenceId>
                     command: |
                       set -euo pipefail
-                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py prepare
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      python3 library-ci/tools-source/x/library-ci/scripts/library.py prepare
               - parallel:
                   - step:
                       name: Provision Trivy database
@@ -162,7 +161,7 @@ pipeline:
                         command: |
                           set -eu
                           trivy --version
-                          trivy --cache-dir /tmp/library-ci/trivy-cache image --download-db-only
+                          trivy --cache-dir library-ci/trivy-cache image --download-db-only
                   - step:
                       name: Provision Semgrep
                       identifier: ProvisionSemgrep
@@ -175,7 +174,7 @@ pipeline:
                         command: |
                           set -eu
                           semgrep --version
-                          test -s /tmp/library-ci/tools-source/x/library-ci/policy/semgrep.yaml
+                          test -s library-ci/tools-source/x/library-ci/policy/semgrep.yaml
                   - step:
                       name: Install Qlty CLI
                       identifier: InstallQlty
@@ -186,7 +185,8 @@ pipeline:
                         image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
                         shell: Bash
                         command: |
-                          bash /tmp/library-ci/tools-source/x/library-ci/scripts/install-qlty.sh
+                          export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                          bash library-ci/tools-source/x/library-ci/scripts/install-qlty.sh
               - step:
                   name: Resolve Gradle dependency inventory
                   identifier: DependencyInventory
@@ -198,7 +198,8 @@ pipeline:
                     shell: Bash
                     command: |
                       set -euo pipefail
-                      bash /tmp/library-ci/tools-source/x/library-ci/scripts/gradle-step.sh inventory
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      bash library-ci/tools-source/x/library-ci/scripts/gradle-step.sh inventory
               - step:
                   name: Validate scan inputs
                   identifier: ValidateInventory
@@ -210,7 +211,8 @@ pipeline:
                     shell: Bash
                     command: |
                       set -euo pipefail
-                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py verify-inventory
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      python3 library-ci/tools-source/x/library-ci/scripts/library.py verify-inventory
               - parallel:
                   - step:
                       name: Scan dependencies with Trivy
@@ -226,11 +228,11 @@ pipeline:
                         command: |
                           set -eu
                           result=0
-                          for input in /tmp/library-ci/reports/sca*.json; do
+                          for input in library-ci/reports/sca*.json; do
                               name=$(basename "$input" .json)
                               status=0
-                              trivy --cache-dir /tmp/library-ci/trivy-cache sbom --severity HIGH,CRITICAL --exit-code 42 \
-                                  --format json --output "/tmp/library-ci/reports/trivy-$name.json" "$input" || status=$?
+                              trivy --cache-dir library-ci/trivy-cache sbom --severity HIGH,CRITICAL --exit-code 42 \
+                                  --format json --output "library-ci/reports/trivy-$name.json" "$input" || status=$?
                               case "$status" in
                                   0) ;;
                                   42)
@@ -254,12 +256,12 @@ pipeline:
                           LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
                         command: |
                           set -eu
-                          cd /tmp/library-ci/source
+                          cd library-ci/source
                           set --
                           if [ "$LIBRARY_QUALITY_STRICT" = true ]; then set -- --error; fi
                           semgrep scan --metrics off --disable-version-check --strict "$@" \
-                              --config /tmp/library-ci/tools-source/x/library-ci/policy/semgrep.yaml \
-                              --json-output /tmp/library-ci/reports/semgrep.json .
+                              --config ../tools-source/x/library-ci/policy/semgrep.yaml \
+                              --json-output ../reports/semgrep.json .
               - step:
                   name: Run Java checks and coverage
                   identifier: JavaChecks
@@ -274,12 +276,13 @@ pipeline:
                       LIBRARY_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
                     command: |
                       set -euo pipefail
-                      bash /tmp/library-ci/tools-source/x/library-ci/scripts/gradle-step.sh check
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      bash library-ci/tools-source/x/library-ci/scripts/gradle-step.sh check
                     reports:
                       type: JUnit
                       spec:
                         paths:
-                          - /tmp/library-ci/source/**/build/test-results/*/TEST-*.xml
+                          - library-ci/source/**/build/test-results/*/TEST-*.xml
               - step:
                   name: Run Qlty code checks
                   identifier: QltyChecks
@@ -293,10 +296,10 @@ pipeline:
                       LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
                     command: |
                       set -euo pipefail
-                      cd /tmp/library-ci/source
+                      cd library-ci/source
                       if [[ ! -f .qlty/qlty.toml ]]; then
                           mkdir -p .qlty
-                          cp /tmp/library-ci/tools-source/x/library-ci/policy/qlty.toml .qlty/qlty.toml
+                          cp ../tools-source/x/library-ci/policy/qlty.toml .qlty/qlty.toml
                       fi
                       export QLTY_TELEMETRY=off
                       args=(--all --no-fix --no-cache --no-progress)
@@ -305,7 +308,7 @@ pipeline:
                       else
                           args+=(--no-fail)
                       fi
-                      /tmp/library-ci/tools/qlty check "${args[@]}" 2>&1 | tee /tmp/library-ci/reports/qlty.txt
+                      ../tools/qlty check "${args[@]}" 2>&1 | tee ../reports/qlty.txt
               - step:
                   name: Generate release SBOM documents
                   identifier: GenerateSBOM
@@ -317,7 +320,8 @@ pipeline:
                     shell: Bash
                     command: |
                       set -euo pipefail
-                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py release-sboms
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      python3 library-ci/tools-source/x/library-ci/scripts/library.py release-sboms
               - step:
                   name: Validate CycloneDX SBOMs
                   identifier: ValidateSBOM
@@ -329,7 +333,7 @@ pipeline:
                     shell: Sh
                     command: |
                       set -eu
-                      for input in /tmp/library-ci/reports/sbom-*.json; do
+                      for input in library-ci/reports/sbom-*.json; do
                           cyclonedx validate --input-file "$input" --input-version v1_6 --fail-on-errors
                       done
               - step:
@@ -345,7 +349,8 @@ pipeline:
                       LIBRARY_OBFUSCATE: <+pipeline.variables.obfuscate>
                     command: |
                       set -euo pipefail
-                      bash /tmp/library-ci/tools-source/x/library-ci/scripts/gradle-step.sh build
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      bash library-ci/tools-source/x/library-ci/scripts/gradle-step.sh build
               - step:
                   name: Name the combined JAR and verify staged files
                   identifier: PrepareArtifacts
@@ -357,7 +362,8 @@ pipeline:
                     shell: Bash
                     command: |
                       set -euo pipefail
-                      python3 /tmp/library-ci/tools-source/x/library-ci/scripts/library.py package
+                      export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
+                      python3 library-ci/tools-source/x/library-ci/scripts/library.py package
               - parallel:
                   - step:
                       name: Register library ID pending
@@ -389,7 +395,7 @@ pipeline:
                                 spec:
                                   branch: main
                               depth: 1
-                              cloneDirectory: /tmp/library-ci/publish-source
+                              cloneDirectory: library-ci/publish-source
                         - step:
                             name: Publish verified artifacts to GitHub Packages
                             identifier: PublishGitHubPackages
@@ -406,8 +412,8 @@ pipeline:
                               command: |
                                 set -euo pipefail
                                 [[ "$PACKAGE_REPOSITORY" =~ ^[a-z0-9][a-z0-9._-]*$ ]]
-                                java -cp '/usr/share/maven/lib/*' /tmp/library-ci/publish-source/x/library-ci/scripts/Publish.java \
-                                    /tmp/library-ci/staged-maven /tmp/library-ci/publish.tsv "https://maven.pkg.github.com/atardent/$PACKAGE_REPOSITORY"
+                                java -cp '/usr/share/maven/lib/*' library-ci/publish-source/x/library-ci/scripts/Publish.java \
+                                    library-ci/staged-maven library-ci/publish.tsv "https://maven.pkg.github.com/atardent/$PACKAGE_REPOSITORY"
               - step:
                   name: Collect the CI artifact and available reports
                   identifier: CollectReports
@@ -421,8 +427,8 @@ pipeline:
                       RUN_NUMBER: <+pipeline.sequenceId>
                     command: |
                       set -euo pipefail
-                      mkdir -p /tmp/library-ci/artifact-export /tmp/library-ci/dist /tmp/library-ci/reports
-                      tar -C /tmp/library-ci -czf "/tmp/library-ci/artifact-export/library-ci-$RUN_NUMBER.tar.gz" dist reports
+                      mkdir -p library-ci/artifact-export library-ci/dist library-ci/reports
+                      tar -C library-ci -czf "$PWD/library-ci/artifact-export/library-ci-$RUN_NUMBER.tar.gz" dist reports
                   when:
                     stageStatus: All
                     condition: <+pipeline.variables.uploadArtifacts> == "true"
@@ -434,7 +440,7 @@ pipeline:
                     connectorRef: <+pipeline.variables.artifactConnector>
                     bucket: <+pipeline.variables.artifactBucket>
                     region: <+pipeline.variables.artifactRegion>
-                    sourcePath: /tmp/library-ci/artifact-export/library-ci-<+pipeline.sequenceId>.tar.gz
+                    sourcePath: library-ci/artifact-export/library-ci-<+pipeline.sequenceId>.tar.gz
                   when:
                     stageStatus: All
                     condition: <+pipeline.variables.uploadArtifacts> == "true"
