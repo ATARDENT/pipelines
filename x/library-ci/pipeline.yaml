@@ -66,6 +66,34 @@ pipeline:
           execution:
             steps:
               - step:
+                  name: Detect runner architecture
+                  identifier: DetectRunnerArchitecture
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    shell: Sh
+                    command: |
+                      set -eu
+                      machine=$(uname -m)
+                      case "$machine" in
+                          arm64|aarch64)
+                              architecture=arm64
+                              digest=55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                              ;;
+                          amd64|x86_64)
+                              architecture=amd64
+                              digest=ee940acbf1f58ebadb42d01434ce4609530bf1b52536afbd1eee66cd7123c5c9
+                              ;;
+                          *)
+                              printf 'Unsupported runner architecture for Trivy: %s\n' "$machine" >&2
+                              exit 1
+                              ;;
+                      esac
+                      export TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:$digest"
+                      printf 'Runner architecture: %s. Trivy image: %s\n' "$architecture" "$TRIVY_IMAGE"
+                    outputVariables:
+                      - name: TRIVY_IMAGE
+              - step:
                   name: Validate repository and branch
                   identifier: ValidateInputs
                   type: Run
@@ -156,12 +184,17 @@ pipeline:
                       timeout: 15m
                       spec:
                         connectorRef: dockerhubconnector
-                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                        image: <+steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
                         shell: Sh
                         command: |
                           set -eu
                           trivy --version
-                          trivy --cache-dir library-ci/trivy-cache image --download-db-only
+                          if ! trivy --cache-dir library-ci/trivy-cache --timeout 6m image \
+                              --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
+                              echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
+                              trivy --cache-dir library-ci/trivy-cache --timeout 6m image \
+                                  --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
+                          fi
                   - step:
                       name: Provision Semgrep
                       identifier: ProvisionSemgrep
@@ -221,7 +254,7 @@ pipeline:
                       timeout: 15m
                       spec:
                         connectorRef: dockerhubconnector
-                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                        image: <+steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
                         shell: Sh
                         envVariables:
                           LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
@@ -231,7 +264,7 @@ pipeline:
                           for input in library-ci/reports/sca*.json; do
                               name=$(basename "$input" .json)
                               status=0
-                              trivy --cache-dir library-ci/trivy-cache sbom --severity HIGH,CRITICAL --exit-code 42 \
+                              trivy --cache-dir library-ci/trivy-cache sbom --skip-db-update --severity HIGH,CRITICAL --exit-code 42 \
                                   --format json --output "library-ci/reports/trivy-$name.json" "$input" || status=$?
                               case "$status" in
                                   0) ;;
