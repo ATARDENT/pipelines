@@ -52,7 +52,7 @@ pipeline:
           - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
             type: String
             value: "true"
-          - name: TMPDIR
+          - name: HARNESS_WORKDIR
             type: String
             value: /tmp
         spec:
