@@ -58,6 +58,10 @@ pipeline:
           runtime:
             type: Docker
             spec: {}
+          variables:
+            - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+              type: String
+              value: "true"
           execution:
             steps:
               - step:
