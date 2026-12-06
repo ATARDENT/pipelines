@@ -52,6 +52,9 @@ pipeline:
           - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
             type: String
             value: "true"
+          - name: TMPDIR
+            type: String
+            value: /tmp
         spec:
           cloneCodebase: false
           sharedPaths:
