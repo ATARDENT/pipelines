@@ -78,21 +78,25 @@ pipeline:
                       case "$machine" in
                           arm64|aarch64)
                               architecture=arm64
-                              digest=55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                              trivy_digest=55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                              cyclonedx_digest=f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
                               ;;
                           amd64|x86_64)
                               architecture=amd64
-                              digest=ee940acbf1f58ebadb42d01434ce4609530bf1b52536afbd1eee66cd7123c5c9
+                              trivy_digest=ee940acbf1f58ebadb42d01434ce4609530bf1b52536afbd1eee66cd7123c5c9
+                              cyclonedx_digest=9a37575fb51fcaed3a4c62dddba091c46ffc867712e46bdb6cdf219a7e90a061
                               ;;
                           *)
-                              printf 'Unsupported runner architecture for Trivy: %s\n' "$machine" >&2
+                              printf 'Unsupported runner architecture: %s\n' "$machine" >&2
                               exit 1
                               ;;
                       esac
-                      export TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:$digest"
-                      printf 'Runner architecture: %s. Trivy image: %s\n' "$architecture" "$TRIVY_IMAGE"
+                      export TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:$trivy_digest"
+                      export CYCLONEDX_IMAGE="cyclonedx/cyclonedx-cli:0.33.1@sha256:$cyclonedx_digest"
+                      printf 'Runner architecture: %s\nTrivy image: %s\nCycloneDX image: %s\n' "$architecture" "$TRIVY_IMAGE" "$CYCLONEDX_IMAGE"
                     outputVariables:
                       - name: TRIVY_IMAGE
+                      - name: CYCLONEDX_IMAGE
               - step:
                   name: Validate repository and branch
                   identifier: ValidateInputs
@@ -362,11 +366,17 @@ pipeline:
                   timeout: 15m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: cyclonedx/cyclonedx-cli:0.29.2@sha256:127e759917faa7dd2f2674d4039e67184ed2c2783a567c743dc4fd2f1414e40e
+                    image: <+steps.DetectRunnerArchitecture.output.outputVariables.CYCLONEDX_IMAGE>
                     shell: Sh
                     command: |
                       set -eu
-                      for input in library-ci/reports/sbom-*.json; do
+                      set -- library-ci/reports/sbom-*.json
+                      if [ ! -f "$1" ]; then
+                          echo 'No release SBOMs found in library-ci/reports.' >&2
+                          exit 1
+                      fi
+                      for input in "$@"; do
+                          printf 'Validating %s\n' "$input"
                           cyclonedx validate --input-file "$input" --input-version v1_6 --fail-on-errors
                       done
               - step:
