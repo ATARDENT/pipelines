@@ -1,0 +1,521 @@
+pipeline:
+  name: Service CI
+  identifier: service_ci
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  description: Verifies a Spring Boot service and creates a local image or a native build request.
+  variables:
+    - name: serviceRepository
+      type: String
+      value: <+input>
+    - name: serviceBranch
+      type: String
+      value: <+input>
+    - name: buildMode
+      type: String
+      value: <+input>.default(jvm).allowedValues(jvm,native)
+    - name: architectureTest
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: nativeAotPreflight
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: nativeTestPreflight
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: coverageMinimum
+      type: String
+      value: <+input>.default(report)
+    - name: buildJvmImage
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: submitNative
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: nativeQueueRepository
+      type: String
+      value: ATARDENT/native-build-queue
+    - name: nativeQueueBranch
+      type: String
+      value: main
+    - name: uploadArtifacts
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
+    - name: artifactConnector
+      type: String
+      value: <+input>.default(serviceArtifactsAws)
+    - name: artifactBucket
+      type: String
+      value: <+input>.default(service-ci-artifacts)
+    - name: artifactRegion
+      type: String
+      value: <+input>.default(ap-southeast-1)
+  stages:
+    - stage:
+        name: Verify and package service
+        identifier: VerifyAndPackageService
+        type: CI
+        spec:
+          cloneCodebase: false
+          delegateSelectors:
+            - linux-amd64
+          sharedPaths:
+            - /tmp/service-ci
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Validate service inputs
+                  identifier: Inputs
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                    command: |
+                      set -euo pipefail
+                      [[ "$SERVICE_REPO" =~ ^[a-z0-9][a-z0-9._-]*$ ]]
+                      [[ -n "$SERVICE_BRANCH" && "$SERVICE_BRANCH" != refs/* && "$SERVICE_BRANCH" != -* ]]
+                      git check-ref-format "refs/heads/$SERVICE_BRANCH"
+              - step:
+                  name: Checkout service branch
+                  identifier: CheckoutService
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: <+pipeline.variables.serviceRepository>
+                    build:
+                      type: branch
+                      spec:
+                        branch: <+pipeline.variables.serviceBranch>
+                    depth: 1
+                    cloneDirectory: /tmp/service-ci/source
+              - step:
+                  name: Checkout protected pipeline tools
+                  identifier: CheckoutTools
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+                    depth: 1
+                    cloneDirectory: /tmp/service-ci/tools
+              - step:
+                  name: Record commit and prepare separate scan checkout
+                  identifier: Prepare
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |
+                      set -euo pipefail
+                      mkdir -p /tmp/service-ci/reports
+                      export SERVICE_COMMIT=$(git -C /tmp/service-ci/source rev-parse HEAD)
+                      printf '%s\n' "$SERVICE_COMMIT" > /tmp/service-ci/commit
+                      git clone --quiet --no-hardlinks /tmp/service-ci/source /tmp/service-ci/scan-source
+                      git -C /tmp/service-ci/scan-source checkout --quiet --detach "$SERVICE_COMMIT"
+                    outputVariables:
+                      - name: SERVICE_COMMIT
+              - parallel:
+                  - stepGroup:
+                      name: Build and test service
+                      identifier: CodeChecks
+                      steps:
+                        - step:
+                            name: Run Gradle suites and check code and coverage
+                            identifier: TestAndPackage
+                            type: Run
+                            timeout: 35m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                              shell: Bash
+                              envVariables:
+                                SERVICE_ARCHITECTURE: <+pipeline.variables.architectureTest>
+                                SERVICE_AOT: <+pipeline.variables.nativeAotPreflight>
+                                SERVICE_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
+                              command: |
+                                bash "/tmp/service-ci/tools/x/service-ci/scripts/verify.sh" build
+                              reports:
+                                type: JUnit
+                                spec:
+                                  paths:
+                                    - /tmp/service-ci/source/**/build/test-results/*/TEST-*.xml
+                        - step:
+                            name: Run optional GraalVM native preflight tests
+                            identifier: NativePreflightTests
+                            type: Run
+                            timeout: 45m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: ghcr.io/graalvm/native-image-community:25@sha256:0d936f32bb8acb5bc60c41b33e05f064d7a6aaf36b726538296c54949bd4a3c0
+                              shell: Bash
+                              command: |
+                                bash "/tmp/service-ci/tools/x/service-ci/scripts/verify.sh" native-preflight
+                              reports:
+                                type: JUnit
+                                spec:
+                                  paths:
+                                    - /tmp/service-ci/source/**/build/test-results/*/TEST-*.xml
+                            when:
+                              stageStatus: Success
+                              condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.nativeTestPreflight> == "true"
+                        - step:
+                            name: Install pinned Qlty CLI
+                            identifier: InstallQlty
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                              shell: Bash
+                              command: |
+                                LIBRARY_CI_WORKSPACE=/tmp/service-ci bash /tmp/service-ci/tools/x/library-ci/scripts/install-qlty.sh
+                        - step:
+                            name: Run Qlty code checks
+                            identifier: CheckQlty
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                              shell: Bash
+                              command: |
+                                set -euo pipefail
+                                cd /tmp/service-ci/source
+                                if [[ ! -f .qlty/qlty.toml ]]; then
+                                    mkdir -p .qlty
+                                    cp /tmp/service-ci/tools/x/library-ci/policy/qlty.toml .qlty/qlty.toml
+                                fi
+                                QLTY_TELEMETRY=off /tmp/service-ci/tools/qlty check --all --no-fix --no-progress --fail-level high 2>&1 | tee /tmp/service-ci/reports/qlty.txt
+                  - stepGroup:
+                      name: Scan service source and dependencies
+                      identifier: SourceSecurity
+                      steps:
+                        - parallel:
+                            - stepGroup:
+                                name: Prepare Trivy and run SCA
+                                identifier: DependencyScan
+                                steps:
+                                  - step:
+                                      name: Prepare Trivy database
+                                      identifier: PrepareTrivy
+                                      type: Run
+                                      timeout: 20m
+                                      spec:
+                                        connectorRef: dockerhubconnector
+                                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                                        shell: Sh
+                                        command: |
+                                          set -eu
+                                          trivy --version
+                                          trivy --cache-dir /tmp/service-ci/trivy-cache image --download-db-only --no-progress
+                                  - step:
+                                      name: Resolve Gradle runtime dependencies
+                                      identifier: Inventory
+                                      type: Run
+                                      timeout: 20m
+                                      spec:
+                                        connectorRef: dockerhubconnector
+                                        image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                        shell: Bash
+                                        command: |
+                                          bash "/tmp/service-ci/tools/x/service-ci/scripts/verify.sh" inventory
+                                  - step:
+                                      name: Run Trivy dependency scan
+                                      identifier: ScanDependencies
+                                      type: Run
+                                      timeout: 20m
+                                      spec:
+                                        connectorRef: dockerhubconnector
+                                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                                        shell: Sh
+                                        command: |
+                                          set -eu
+                                          trivy --cache-dir /tmp/service-ci/trivy-cache sbom --no-progress --severity HIGH,CRITICAL --exit-code 1 \
+                                              --format json --output /tmp/service-ci/reports/trivy-dependencies.json /tmp/service-ci/reports/source-sbom.json
+                            - stepGroup:
+                                name: Prepare Semgrep and run SAST
+                                identifier: StaticScan
+                                steps:
+                                  - step:
+                                      name: Prepare pinned Semgrep and local rules
+                                      identifier: PrepareSemgrep
+                                      type: Run
+                                      timeout: 20m
+                                      spec:
+                                        connectorRef: dockerhubconnector
+                                        image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                                        shell: Sh
+                                        command: |
+                                          set -eu
+                                          semgrep --version
+                                          test -s /tmp/service-ci/tools/x/library-ci/policy/semgrep.yaml
+                                  - step:
+                                      name: Run Semgrep source scan
+                                      identifier: ScanSource
+                                      type: Run
+                                      timeout: 20m
+                                      spec:
+                                        connectorRef: dockerhubconnector
+                                        image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                                        shell: Sh
+                                        command: |
+                                          set -eu
+                                          cd /tmp/service-ci/scan-source
+                                          semgrep scan --metrics off --disable-version-check --strict --error \
+                                              --config /tmp/service-ci/tools/x/library-ci/policy/semgrep.yaml --json-output /tmp/service-ci/reports/semgrep.json .
+              - step:
+                  name: Start isolated image builder
+                  identifier: DockerDaemon
+                  type: Background
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: docker:27.5.1-dind
+                    shell: Sh
+                    privileged: true
+                    command: |
+                      exec dockerd --host=unix:///tmp/service-ci/docker.sock
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+              - step:
+                  name: Build distroless JVM image
+                  identifier: BuildJvm
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: docker:27.5.1-cli
+                    shell: Sh
+                    command: |
+                      set -eu
+                      export DOCKER_HOST=unix:///tmp/service-ci/docker.sock
+                      for retries in $(seq 1 60); do
+                          if docker info >/dev/null 2>&1; then break; fi
+                          sleep 2
+                      done
+                      docker info >/dev/null
+                      commit=$(cat /tmp/service-ci/commit)
+                      docker build --platform linux/amd64 --file /tmp/service-ci/tools/x/service-ci/Dockerfile.jvm \
+                          --label "org.opencontainers.image.revision=$commit" \
+                          --tag "service-ci:$commit" /tmp/service-ci/image-context
+                      docker save --output /tmp/service-ci/service-image.tar "service-ci:$commit"
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+              - step:
+                  name: Scan JVM image and generate its SBOM
+                  identifier: ContainerScan
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                    shell: Sh
+                    command: |
+                      set -eu
+                      trivy --cache-dir /tmp/service-ci/trivy-cache image --input /tmp/service-ci/service-image.tar --no-progress \
+                          --severity HIGH,CRITICAL --exit-code 1 --format json --output /tmp/service-ci/reports/trivy-image.json
+                      trivy --cache-dir /tmp/service-ci/trivy-cache image --input /tmp/service-ci/service-image.tar --no-progress \
+                          --format cyclonedx --output /tmp/service-ci/reports/image-sbom.json
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+              - step:
+                  name: Validate image CycloneDX SBOM
+                  identifier: ValidateSbom
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: cyclonedx/cyclonedx-cli:0.29.2@sha256:127e759917faa7dd2f2674d4039e67184ed2c2783a567c743dc4fd2f1414e40e
+                    shell: Sh
+                    command: |
+                      set -eu
+                      cd /tmp/service-ci/reports
+                      version=$(grep -o '"specVersion": *"[^"]*"' image-sbom.json | cut -d '"' -f4)
+                      case "$version" in 1.6|1.7) ;; *) exit 1 ;; esac
+                      cyclonedx validate --input-file image-sbom.json --input-version "v1_${version#1.}" --fail-on-errors
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+              - step:
+                  name: Compare with approved Golden SBOM
+                  identifier: CompareGolden
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                    command: |
+                      set -euo pipefail
+                      golden="/tmp/service-ci/tools/x/service-ci/golden/$SERVICE_REPO/jvm.cdx.json"
+                      if [[ -f "$golden" ]]; then
+                          python3 /tmp/service-ci/tools/x/service-ci/scripts/golden_sbom.py "$golden" /tmp/service-ci/reports/image-sbom.json
+                      else
+                          printf '%s\n' 'Golden SBOM pending review. Local candidate only.'
+                      fi
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+              - step:
+                  name: Record native build request
+                  identifier: NativeRequest
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                    command: |
+                      set -euo pipefail
+                      python3 - <<'PY'
+                      import json, os
+                      from pathlib import Path
+                      work = Path("/tmp/service-ci")
+                      request = {"repo": "ATARDENT/" + os.environ["SERVICE_REPO"], "branch": os.environ["SERVICE_BRANCH"],
+                                 "commit": (work / "commit").read_text().strip(), "platform": "linux/amd64"}
+                      (work / "native-request.json").write_text(json.dumps(request, indent=2) + "\n")
+                      print(json.dumps(request))
+                      PY
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.buildMode> == "native"
+              - step:
+                  name: Bundle verified artifacts
+                  identifier: BundleVerifiedArtifacts
+                  type: Run
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      RUN_ID: <+pipeline.sequenceId>
+                    command: |
+                      set -euo pipefail
+                      cd /tmp/service-ci
+                      entries=(reports commit image-context/service.jar)
+                      for path in service-image.tar native-request.json; do
+                          if [[ -f "$path" ]]; then entries+=("$path"); fi
+                      done
+                      tar -czf "service-ci-$RUN_ID.tar.gz" "${entries[@]}"
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.uploadArtifacts> == "true"
+              - step:
+                  name: Upload verified artifacts
+                  identifier: UploadVerifiedArtifacts
+                  type: S3Upload
+                  spec:
+                    connectorRef: <+pipeline.variables.artifactConnector>
+                    bucket: <+pipeline.variables.artifactBucket>
+                    region: <+pipeline.variables.artifactRegion>
+                    sourcePath: /tmp/service-ci/service-ci-<+pipeline.sequenceId>.tar.gz
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.uploadArtifacts> == "true"
+    - stage:
+        name: Submit native build
+        identifier: QueueNativeBuild
+        type: CI
+        when:
+          pipelineStatus: Success
+          condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.submitNative> == "true" && <+pipeline.variables.serviceBranch> == "main"
+        spec:
+          cloneCodebase: false
+          delegateSelectors:
+            - linux-amd64
+          sharedPaths:
+            - /tmp/service-ci-queue
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout protected queue client
+                  identifier: CheckoutQueueClient
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+                    depth: 1
+                    cloneDirectory: /tmp/service-ci-queue/pipelines
+              - step:
+                  name: Submit approved main commit to GitHub queue
+                  identifier: SubmitNative
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                      SERVICE_COMMIT: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.Prepare.output.outputVariables.SERVICE_COMMIT>
+                      GITHUB_TOKEN: <+secrets.getValue("serviceNativeQueueToken")>
+                      GITHUB_INDEX_REPO: <+pipeline.variables.nativeQueueRepository>
+                      GITHUB_INDEX_BRANCH: <+pipeline.variables.nativeQueueBranch>
+                    command: |
+                      set -euo pipefail
+                      [[ "$SERVICE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+                      python3 /tmp/service-ci-queue/pipelines/x/library-ci/scripts/append_index.py --file queues/native.json --type service \
+                          --repo "ATARDENT/$SERVICE_REPO" --commit "$SERVICE_COMMIT"
+    - stage:
+        name: Index registration pending
+        identifier: IndexRegistration
+        type: CI
+        when:
+          pipelineStatus: Success
+          condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+        spec:
+          cloneCodebase: false
+          delegateSelectors:
+            - linux-amd64
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Record indexing as pending
+                  identifier: RegistrationPending
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |
+                      printf '%s\n' 'Index registration pending.'

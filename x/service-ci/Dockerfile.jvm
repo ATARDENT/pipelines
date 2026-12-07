@@ -1,0 +1,6 @@
+ARG RUNTIME_IMAGE=gcr.io/distroless/java25-debian13:nonroot@sha256:4618e7a1a1f5177222985347e1ffd503076f6be5837b89c8fd02800bd8551bde
+FROM ${RUNTIME_IMAGE}
+WORKDIR /app
+COPY --chown=65532:65532 service.jar /app/service.jar
+USER 65532:65532
+ENTRYPOINT ["/usr/bin/java", "-jar", "/app/service.jar"]
