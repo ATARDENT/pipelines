@@ -1,0 +1,121 @@
+import org.cyclonedx.gradle.CyclonedxPlugin
+import org.gradle.testing.jacoco.tasks.JacocoReport
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+
+initscript {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'org.cyclonedx.bom:org.cyclonedx.bom.gradle.plugin:3.6.1'
+    }
+}
+
+gradle.projectsEvaluated {
+    if (gradle.parent != null) {
+        return
+    }
+    def service = gradle.rootProject
+    if (!service.plugins.hasPlugin('org.springframework.boot') || !service.plugins.hasPlugin('java')) {
+        throw new GradleException('Service CI expects a root Spring Boot Java project.')
+    }
+    service.apply plugin: CyclonedxPlugin
+    service.tasks.named('cyclonedxDirectBom') {
+        includeConfigs = ['runtimeClasspath']
+    }
+    def architectureEnabled = System.getProperty('serviceCiArchitecture', 'false').toBoolean()
+    if (!architectureEnabled) {
+        service.tasks.matching { it.name == 'archTest' }.configureEach { enabled = false }
+    }
+    service.tasks.register('serviceCiNativePreflight') {
+        def preflight = service.tasks.findByName('preBuildNativeImageTest') ?: service.tasks.findByName('nativeTest')
+        if (preflight == null) {
+            throw new GradleException('Native preflight requires preBuildNativeImageTest or GraalVM nativeTest.')
+        }
+        dependsOn preflight
+    }
+    if (System.getProperty('serviceCiStaticNative', 'false').toBoolean()) {
+        service.extensions.getByName('graalvmNative').binaries.named('main') {
+            buildArgs.addAll('--static', '--libc=musl')
+        }
+    }
+
+    if (System.getProperty('serviceCiInventory', 'false').toBoolean()) {
+        return
+    }
+
+    if (!service.plugins.hasPlugin('checkstyle')) {
+        service.apply plugin: 'checkstyle'
+        service.checkstyle {
+            toolVersion = '12.3.1'
+            configFile = new File(System.getProperty('serviceCiPolicy'), 'checkstyle.xml')
+        }
+    }
+    service.apply plugin: 'jacoco'
+    service.jacoco { toolVersion = '0.8.14' }
+
+    def suites = [service.tasks.findByName('unitTest') ?: service.tasks.named('test').get()]
+    ['componentTest', 'blackBoxTest'].each { name ->
+        def suite = service.tasks.findByName(name)
+        if (suite == null) {
+            throw new GradleException("Define $name or apply its Ardent testing plugin with matching tests.")
+        }
+        suites.add(suite)
+    }
+    suites.each { suite ->
+        if (!(suite instanceof Test)) {
+            throw new GradleException("Expected a Gradle Test task for $suite.name")
+        }
+        suite.reports.junitXml.required = true
+    }
+
+    def coverage = service.tasks.register('serviceCiCoverage', JacocoReport) {
+        dependsOn suites
+        executionData(*suites)
+        sourceSets service.sourceSets.main
+        reports {
+            xml.required = true
+            html.required = true
+        }
+    }
+    def checks = service.tasks.register('serviceCiCheck') {
+        dependsOn coverage, service.tasks.named('checkstyleMain'), service.tasks.named('checkstyleTest')
+        if (architectureEnabled) {
+            dependsOn service.tasks.named('archTest')
+        }
+        if (System.getProperty('serviceCiAot', 'false').toBoolean()) {
+            dependsOn service.tasks.named('processAot'), service.tasks.named('processTestAot')
+        }
+        doLast {
+            suites.each { suite ->
+                def output = suite.reports.junitXml.outputLocation.get().asFile
+                if (service.fileTree(output).matching { include 'TEST-*.xml' }.isEmpty()) {
+                    throw new GradleException("$suite.name produced no test results.")
+                }
+            }
+        }
+    }
+
+    def minimum = System.getProperty('serviceCiCoverageMinimum', 'report')
+    if (minimum != 'report') {
+        if (!(minimum ==~ /0(\.[0-9]+)?|1(\.0+)?/)) {
+            throw new GradleException('Coverage minimum must be a ratio between 0 and 1.')
+        }
+        def verification = service.tasks.register('serviceCiCoverageVerification', JacocoCoverageVerification) {
+            dependsOn coverage
+            executionData(*suites)
+            sourceSets service.sourceSets.main
+            violationRules { rule { limit { counter = 'LINE'; value = 'COVEREDRATIO'; minimum = new BigDecimal(minimum) } } }
+        }
+        checks.configure { dependsOn verification }
+    }
+
+    def bootJar = service.tasks.named('bootJar')
+    service.tasks.register('serviceCiJar', Copy) {
+        dependsOn bootJar
+        from(bootJar.flatMap { it.archiveFile })
+        into new File(System.getProperty('serviceCiOutput'))
+        rename { 'service.jar' }
+    }
+}

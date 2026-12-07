@@ -1,0 +1,40 @@
+# Service CI
+
+Service CI checks out one Spring Boot repository and records its exact commit. Build and test run in parallel with Trivy SCA and Semgrep SAST. The two groups have separate worktrees and Gradle caches within the same Harness stage. The native queue submission runs in a fresh stage with its own GitHub credential.
+
+## Pilot settings
+
+Use the existing GitHub and Docker Hub connectors and a Linux AMD64 Harness runner selected by linux-amd64. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
+
+- Supply serviceRepository as a repository name under ATARDENT and serviceBranch as a short branch name. The service uses the Gradle wrapper and exposes a root Spring Boot bootJar. Service CI uses the Ardent unitTest task when available and otherwise uses test. The componentTest and blackBoxTest tasks must produce separate JUnit results.
+- Set architectureTest to enable archTest and coverageMinimum to a line coverage fraction to make coverage a gate. The default "report" generates coverage without a minimum. Native AOT preflight runs processAot and processTestAot when enabled. Set nativeTestPreflight=true to run the optional native preflight gate before queuing. The worker runs native tests again and tests the built native container.
+- Keep buildJvmImage and submitNative false for the first checks-only runs. This gives a pilot with no registry, queue, or Hetzner side effects. SCA, SAST and Qlty are blocking. The pilot service still needs its own startup smoke test and fixtures.
+- Set buildJvmImage=true on a Linux AMD64 runner that permits isolated Docker-in-Docker. The build uses Java 25 Distroless nonroot. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
+- Use a protected, reviewed branch for Golden SBOM baselines, one per service, runtime and platform. Approve changes to component identities and versions after review. Use separate runtime dependency and image inventories in the native path. An image scan of a stripped native executable cannot observe all dependencies that were linked into it.
+
+## Ardent service conventions
+
+The ms-sample project supplies the JVM and native build conventions through its existing Spring Boot and GraalVM plugins. Its current test is a Spring context smoke test. To run it as an Ardent component test, put it in the component package and name DemoApplication explicitly in SpringBootTest. A service using the Ardent suites applies com.ardent.testing.unit-test, com.ardent.testing.component-test and com.ardent.testing.blackbox-test, with test packages starting with unit, component and blackbox respectively. Ardent suites use the service's JUnit Platform settings. Use an included ardent-plugin build for local co-development or configure the service to resolve approved published Gradle plugins. The pipeline runs the tasks the service declares.
+
+For architecture checks, apply com.ardent.testing.arch-test, set ardent.basePackage to the service's root package, and supply the approved ardent.architecture.version in Gradle properties if it differs from the default. A standalone service needs access to the published ardent-ddd-architecture Gradle capability and its BOM. The rules require compiled classes in the service's domain, application and adapter packages. Leave architecture checks disabled for the starter layout in ms-sample until it adopts that structure. Service CI disables archTest when architectureTest is false, including when the plugin attaches it to the default test task.
+
+A future Ardent native plugin can expose a Gradle lifecycle task named preBuildNativeImageTest. The preflight uses that task when present and falls back to GraalVM's nativeTest. The worker continues to run its native test tasks and passes SERVICE_BASE_URL to the black-box test process. Service tests should use that URL to exercise the packaged native container.
+
+## Native worker
+
+Use a protected GitHub queue repository containing queues/native.json initialized to an empty object. Set the Harness queue repository and branch and provide the serviceNativeQueueToken secret with Contents write permission. With buildMode=native and submitNative=true, a successful main run adds an immutable repo-and-commit request. The native worker design assumes protected main only, linux/amd64, and a reviewed allowlist of repositories.
+
+Set up a GitHub Actions dispatcher in the queue repository with a schedule such as 17 * * * * and a manual trigger. Schedules run on the default branch and may be delayed. Configure one active dispatcher and provision a machine only when eligible work is pending. Store worker state separately from requests. Record the claim, worker server ID, timeout, result, order and artifact digest. Retry infrastructure failures with a bounded attempt count. Retain failed test results for review.
+
+1. Test the dispatcher without provisioning, then configure the approved Hetzner Cloud project, location, AMD64 machine size, base image, budget, bootstrapping and teardown policy. Start one ephemeral server for the pending batch. Use a trusted runner image or ephemeral GitHub runner and validate the queued commit is on the allowed protected branch before executing it. Terminate the server at the end of the batch and use a TTL cleanup job for interrupted runs.
+2. The included native-worker.sh runs on an approved GraalVM and musl worker. It builds the exact commit, runs nativeTest and nativeComponentTest, then runs blackBoxTest against the packaged native container using serviceBaseUrl. Services need native adapters for component and black-box suites. Exercise startup, HTTPS trust, time zones and files the service uses.
+3. Build the produced ELF with Dockerfile.native. Start with gcr.io/distroless/static-debian13:nonroot for a fully static musl binary produced with --static --libc=musl. Verify linkage with readelf and then run the container. For a binary that still requires glibc, start with Distroless base or cc according to its actual libraries. Pin the approved base by digest. A scratch image can be smaller when the app supplies everything it needs, including CA roots and time-zone data if applicable.
+4. Scan the final image, validate and compare both CycloneDX inventories against approved native baselines, and pass the exact image archive and reports to the trusted publisher. Leave cloud provisioning and scheduling disabled until the worker and cleanup have been checked in a sandbox.
+
+## Release to GHCR
+
+The checked-in release-image.sh is a trusted-publisher entry point. Run it against the image archive from a successful build with a SHA, a GHCR repository, a release tag and the approved Golden SBOM. It requires the Docker and Crane clients authenticated to GHCR and installed Trivy, CycloneDX CLI and Cosign. Supply COSIGN_KEY and COSIGN_PUBLIC_KEY from the publishing environment. For a GitHub Actions release job, keyless signing is also an option with a trusted OIDC workflow identity. Verify by issuer and identity before promotion when adopting keyless signing.
+
+The script scans the exact archive again, requires the baseline, pushes an isolated candidate tag, signs and attests the resulting registry digest, verifies both, and then applies the release tag. Serialize releases to the same tag. Keep package credentials and signing keys in the trusted publishing environment. Configure a separate Harness Publish stage or a GitHub release job once the artifact store and signing mode are approved.
+
+Index registration is a placeholder and makes no database calls. Production GHCR promotion and Hetzner worker scheduling require project setup. The local service sample supplies a basic Spring Boot test and GraalVM configuration, and needs separate component and black-box suites for a real pilot.
