@@ -55,20 +55,57 @@ pipeline:
         name: Verify and package service
         identifier: VerifyAndPackageService
         type: CI
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
         spec:
           cloneCodebase: false
-          delegateSelectors:
-            - linux-amd64
-          sharedPaths:
-            - /tmp/service-ci
           platform:
-            os: Linux
-            arch: Amd64
+            os: MacOS
+            arch: Arm64
           runtime:
             type: Docker
             spec: {}
           execution:
             steps:
+              - step:
+                  name: Detect runner architecture
+                  identifier: DetectRunnerArchitecture
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    shell: Sh
+                    command: |
+                      set -eu
+                      machine=$(uname -m)
+                      case "$machine" in
+                          arm64|aarch64)
+                              architecture=arm64
+                              trivy_digest=55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                              cyclonedx_digest=f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
+                              ;;
+                          amd64|x86_64)
+                              architecture=amd64
+                              trivy_digest=ee940acbf1f58ebadb42d01434ce4609530bf1b52536afbd1eee66cd7123c5c9
+                              cyclonedx_digest=9a37575fb51fcaed3a4c62dddba091c46ffc867712e46bdb6cdf219a7e90a061
+                              ;;
+                          *)
+                              printf 'Unsupported runner architecture: %s\n' "$machine" >&2
+                              exit 1
+                              ;;
+                      esac
+                      export TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:$trivy_digest"
+                      export CYCLONEDX_IMAGE="cyclonedx/cyclonedx-cli:0.33.1@sha256:$cyclonedx_digest"
+                      printf 'Runner architecture: %s\nTrivy image: %s\nCycloneDX image: %s\n' "$architecture" "$TRIVY_IMAGE" "$CYCLONEDX_IMAGE"
+                    outputVariables:
+                      - name: TRIVY_IMAGE
+                      - name: CYCLONEDX_IMAGE
               - step:
                   name: Validate service inputs
                   identifier: Inputs
@@ -98,7 +135,7 @@ pipeline:
                       spec:
                         branch: <+pipeline.variables.serviceBranch>
                     depth: 1
-                    cloneDirectory: /tmp/service-ci/source
+                    cloneDirectory: service-ci/source
               - step:
                   name: Checkout protected pipeline tools
                   identifier: CheckoutTools
@@ -111,7 +148,7 @@ pipeline:
                       spec:
                         branch: main
                     depth: 1
-                    cloneDirectory: /tmp/service-ci/tools
+                    cloneDirectory: service-ci/tools
               - step:
                   name: Record commit and prepare separate scan checkout
                   identifier: Prepare
@@ -123,11 +160,11 @@ pipeline:
                     shell: Bash
                     command: |
                       set -euo pipefail
-                      mkdir -p /tmp/service-ci/reports
-                      export SERVICE_COMMIT=$(git -C /tmp/service-ci/source rev-parse HEAD)
-                      printf '%s\n' "$SERVICE_COMMIT" > /tmp/service-ci/commit
-                      git clone --quiet --no-hardlinks /tmp/service-ci/source /tmp/service-ci/scan-source
-                      git -C /tmp/service-ci/scan-source checkout --quiet --detach "$SERVICE_COMMIT"
+                      mkdir -p service-ci/reports
+                      export SERVICE_COMMIT=$(git -C service-ci/source rev-parse HEAD)
+                      printf '%s\n' "$SERVICE_COMMIT" > service-ci/commit
+                      git clone --quiet --no-hardlinks service-ci/source service-ci/scan-source
+                      git -C service-ci/scan-source checkout --quiet --detach "$SERVICE_COMMIT"
                     outputVariables:
                       - name: SERVICE_COMMIT
               - parallel:
@@ -149,12 +186,12 @@ pipeline:
                                 SERVICE_AOT: <+pipeline.variables.nativeAotPreflight>
                                 SERVICE_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
                               command: |
-                                bash "/tmp/service-ci/tools/x/service-ci/scripts/verify.sh" build
+                                SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" build
                               reports:
                                 type: JUnit
                                 spec:
                                   paths:
-                                    - /tmp/service-ci/source/**/build/test-results/*/TEST-*.xml
+                                    - service-ci/source/**/build/test-results/*/TEST-*.xml
                         - step:
                             name: Run optional GraalVM native preflight tests
                             identifier: NativePreflightTests
@@ -162,15 +199,15 @@ pipeline:
                             timeout: 45m
                             spec:
                               connectorRef: dockerhubconnector
-                              image: ghcr.io/graalvm/native-image-community:25@sha256:0d936f32bb8acb5bc60c41b33e05f064d7a6aaf36b726538296c54949bd4a3c0
+                              image: ghcr.io/graalvm/native-image-community:25@sha256:649f9d929e30f8d4c7672b32426674817b687f759c61a5ed721afe73524afba2
                               shell: Bash
                               command: |
-                                bash "/tmp/service-ci/tools/x/service-ci/scripts/verify.sh" native-preflight
+                                SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" native-preflight
                               reports:
                                 type: JUnit
                                 spec:
                                   paths:
-                                    - /tmp/service-ci/source/**/build/test-results/*/TEST-*.xml
+                                    - service-ci/source/**/build/test-results/*/TEST-*.xml
                             when:
                               stageStatus: Success
                               condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.nativeTestPreflight> == "true"
@@ -184,7 +221,7 @@ pipeline:
                               image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
                               shell: Bash
                               command: |
-                                LIBRARY_CI_WORKSPACE=/tmp/service-ci bash /tmp/service-ci/tools/x/library-ci/scripts/install-qlty.sh
+                                LIBRARY_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/library-ci/scripts/install-qlty.sh
                         - step:
                             name: Run Qlty code checks
                             identifier: CheckQlty
@@ -196,12 +233,13 @@ pipeline:
                               shell: Bash
                               command: |
                                 set -euo pipefail
-                                cd /tmp/service-ci/source
+                                workspace="$PWD/service-ci"
+                                cd "$workspace/source"
                                 if [[ ! -f .qlty/qlty.toml ]]; then
                                     mkdir -p .qlty
-                                    cp /tmp/service-ci/tools/x/library-ci/policy/qlty.toml .qlty/qlty.toml
+                                    cp "$workspace/tools/x/library-ci/policy/qlty.toml" .qlty/qlty.toml
                                 fi
-                                QLTY_TELEMETRY=off /tmp/service-ci/tools/qlty check --all --no-fix --no-progress --fail-level high 2>&1 | tee /tmp/service-ci/reports/qlty.txt
+                                QLTY_TELEMETRY=off "$workspace/tools/qlty" check --all --no-fix --no-progress --fail-level high 2>&1 | tee "$workspace/reports/qlty.txt"
                   - stepGroup:
                       name: Scan service source and dependencies
                       identifier: SourceSecurity
@@ -218,23 +256,28 @@ pipeline:
                                       timeout: 20m
                                       spec:
                                         connectorRef: dockerhubconnector
-                                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                                        image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
                                         shell: Sh
                                         command: |
                                           set -eu
                                           trivy --version
-                                          trivy --cache-dir /tmp/service-ci/trivy-cache image --download-db-only --no-progress
+                                          if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                              --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
+                                              echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
+                                              trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                                  --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
+                                          fi
                                   - step:
                                       name: Resolve Gradle runtime dependencies
                                       identifier: Inventory
                                       type: Run
-                                      timeout: 20m
+                                      timeout: 30m
                                       spec:
                                         connectorRef: dockerhubconnector
                                         image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
                                         shell: Bash
                                         command: |
-                                          bash "/tmp/service-ci/tools/x/service-ci/scripts/verify.sh" inventory
+                                          SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" inventory
                                   - step:
                                       name: Run Trivy dependency scan
                                       identifier: ScanDependencies
@@ -242,12 +285,12 @@ pipeline:
                                       timeout: 20m
                                       spec:
                                         connectorRef: dockerhubconnector
-                                        image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                                        image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
                                         shell: Sh
                                         command: |
                                           set -eu
-                                          trivy --cache-dir /tmp/service-ci/trivy-cache sbom --no-progress --severity HIGH,CRITICAL --exit-code 1 \
-                                              --format json --output /tmp/service-ci/reports/trivy-dependencies.json /tmp/service-ci/reports/source-sbom.json
+                                          trivy --cache-dir service-ci/trivy-cache sbom --skip-db-update --no-progress --severity HIGH,CRITICAL --exit-code 1 \
+                                              --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
                             - stepGroup:
                                 name: Prepare Semgrep and run SAST
                                 identifier: StaticScan
@@ -264,7 +307,7 @@ pipeline:
                                         command: |
                                           set -eu
                                           semgrep --version
-                                          test -s /tmp/service-ci/tools/x/library-ci/policy/semgrep.yaml
+                                          test -s service-ci/tools/x/library-ci/policy/semgrep.yaml
                                   - step:
                                       name: Run Semgrep source scan
                                       identifier: ScanSource
@@ -276,23 +319,10 @@ pipeline:
                                         shell: Sh
                                         command: |
                                           set -eu
-                                          cd /tmp/service-ci/scan-source
+                                          workspace="$PWD/service-ci"
+                                          cd "$workspace/scan-source"
                                           semgrep scan --metrics off --disable-version-check --strict --error \
-                                              --config /tmp/service-ci/tools/x/library-ci/policy/semgrep.yaml --json-output /tmp/service-ci/reports/semgrep.json .
-              - step:
-                  name: Start isolated image builder
-                  identifier: DockerDaemon
-                  type: Background
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: docker:27.5.1-dind
-                    shell: Sh
-                    privileged: true
-                    command: |
-                      exec dockerd --host=unix:///tmp/service-ci/docker.sock
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+                                              --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$workspace/reports/semgrep.json" .
               - step:
                   name: Build distroless JVM image
                   identifier: BuildJvm
@@ -300,21 +330,30 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: docker:27.5.1-cli
+                    image: docker:27.5.1-dind@sha256:ad9e28ccfdf76cf44248258090e07d8353b9628725d8a716bab176bd71200d7d
                     shell: Sh
+                    privileged: true
                     command: |
                       set -eu
-                      export DOCKER_HOST=unix:///tmp/service-ci/docker.sock
-                      for retries in $(seq 1 60); do
+                      builder=$(mktemp -d /tmp/service-ci-docker.XXXXXX)
+                      export DOCKER_HOST="unix://$builder/docker.sock"
+                      dockerd --host="$DOCKER_HOST" --pidfile="$builder/docker.pid" >"$builder/dockerd.log" 2>&1 &
+                      daemon_pid=$!
+                      trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; rm -rf "$builder"' EXIT
+                      for attempt in $(seq 1 60); do
                           if docker info >/dev/null 2>&1; then break; fi
+                          if ! kill -0 "$daemon_pid" 2>/dev/null; then break; fi
                           sleep 2
                       done
-                      docker info >/dev/null
-                      commit=$(cat /tmp/service-ci/commit)
-                      docker build --platform linux/amd64 --file /tmp/service-ci/tools/x/service-ci/Dockerfile.jvm \
+                      if ! docker info >/dev/null 2>&1; then
+                          cat "$builder/dockerd.log" >&2
+                          exit 1
+                      fi
+                      commit=$(cat service-ci/commit)
+                      docker build --platform linux/amd64 --file service-ci/tools/x/service-ci/Dockerfile.jvm \
                           --label "org.opencontainers.image.revision=$commit" \
-                          --tag "service-ci:$commit" /tmp/service-ci/image-context
-                      docker save --output /tmp/service-ci/service-image.tar "service-ci:$commit"
+                          --tag "service-ci:$commit" service-ci/image-context
+                      docker save --output service-ci/service-image.tar "service-ci:$commit"
                   when:
                     stageStatus: Success
                     condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
@@ -325,14 +364,14 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+                    image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
                     shell: Sh
                     command: |
                       set -eu
-                      trivy --cache-dir /tmp/service-ci/trivy-cache image --input /tmp/service-ci/service-image.tar --no-progress \
-                          --severity HIGH,CRITICAL --exit-code 1 --format json --output /tmp/service-ci/reports/trivy-image.json
-                      trivy --cache-dir /tmp/service-ci/trivy-cache image --input /tmp/service-ci/service-image.tar --no-progress \
-                          --format cyclonedx --output /tmp/service-ci/reports/image-sbom.json
+                      trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                          --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json
+                      trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                          --format cyclonedx --output service-ci/reports/image-sbom.json
                   when:
                     stageStatus: Success
                     condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
@@ -343,11 +382,11 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: cyclonedx/cyclonedx-cli:0.29.2@sha256:127e759917faa7dd2f2674d4039e67184ed2c2783a567c743dc4fd2f1414e40e
+                    image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.CYCLONEDX_IMAGE>
                     shell: Sh
                     command: |
                       set -eu
-                      cd /tmp/service-ci/reports
+                      cd service-ci/reports
                       version=$(grep -o '"specVersion": *"[^"]*"' image-sbom.json | cut -d '"' -f4)
                       case "$version" in 1.6|1.7) ;; *) exit 1 ;; esac
                       cyclonedx validate --input-file image-sbom.json --input-version "v1_${version#1.}" --fail-on-errors
@@ -367,9 +406,9 @@ pipeline:
                       SERVICE_REPO: <+pipeline.variables.serviceRepository>
                     command: |
                       set -euo pipefail
-                      golden="/tmp/service-ci/tools/x/service-ci/golden/$SERVICE_REPO/jvm.cdx.json"
+                      golden="service-ci/tools/x/service-ci/golden/$SERVICE_REPO/jvm.cdx.json"
                       if [[ -f "$golden" ]]; then
-                          python3 /tmp/service-ci/tools/x/service-ci/scripts/golden_sbom.py "$golden" /tmp/service-ci/reports/image-sbom.json
+                          python3 service-ci/tools/x/service-ci/scripts/golden_sbom.py "$golden" service-ci/reports/image-sbom.json
                       else
                           printf '%s\n' 'Golden SBOM pending review. Local candidate only.'
                       fi
@@ -393,7 +432,7 @@ pipeline:
                       python3 - <<'PY'
                       import json, os
                       from pathlib import Path
-                      work = Path("/tmp/service-ci")
+                      work = Path("service-ci")
                       request = {"repo": "ATARDENT/" + os.environ["SERVICE_REPO"], "branch": os.environ["SERVICE_BRANCH"],
                                  "commit": (work / "commit").read_text().strip(), "platform": "linux/amd64"}
                       (work / "native-request.json").write_text(json.dumps(request, indent=2) + "\n")
@@ -414,7 +453,7 @@ pipeline:
                       RUN_ID: <+pipeline.sequenceId>
                     command: |
                       set -euo pipefail
-                      cd /tmp/service-ci
+                      cd service-ci
                       entries=(reports commit image-context/service.jar)
                       for path in service-image.tar native-request.json; do
                           if [[ -f "$path" ]]; then entries+=("$path"); fi
@@ -431,7 +470,7 @@ pipeline:
                     connectorRef: <+pipeline.variables.artifactConnector>
                     bucket: <+pipeline.variables.artifactBucket>
                     region: <+pipeline.variables.artifactRegion>
-                    sourcePath: /tmp/service-ci/service-ci-<+pipeline.sequenceId>.tar.gz
+                    sourcePath: service-ci/service-ci-<+pipeline.sequenceId>.tar.gz
                   when:
                     stageStatus: Success
                     condition: <+pipeline.variables.uploadArtifacts> == "true"
@@ -442,15 +481,20 @@ pipeline:
         when:
           pipelineStatus: Success
           condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.submitNative> == "true" && <+pipeline.variables.serviceBranch> == "main"
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
         spec:
           cloneCodebase: false
-          delegateSelectors:
-            - linux-amd64
-          sharedPaths:
-            - /tmp/service-ci-queue
           platform:
-            os: Linux
-            arch: Amd64
+            os: MacOS
+            arch: Arm64
           runtime:
             type: Docker
             spec: {}
@@ -468,7 +512,7 @@ pipeline:
                       spec:
                         branch: main
                     depth: 1
-                    cloneDirectory: /tmp/service-ci-queue/pipelines
+                    cloneDirectory: service-ci-queue/pipelines
               - step:
                   name: Submit approved main commit to GitHub queue
                   identifier: SubmitNative
@@ -487,7 +531,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       [[ "$SERVICE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-                      python3 /tmp/service-ci-queue/pipelines/x/library-ci/scripts/append_index.py --file queues/native.json --type service \
+                      python3 service-ci-queue/pipelines/x/library-ci/scripts/append_index.py --file queues/native.json --type service \
                           --repo "ATARDENT/$SERVICE_REPO" --commit "$SERVICE_COMMIT"
     - stage:
         name: Index registration pending
@@ -496,13 +540,17 @@ pipeline:
         when:
           pipelineStatus: Success
           condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
         spec:
           cloneCodebase: false
-          delegateSelectors:
-            - linux-amd64
           platform:
-            os: Linux
-            arch: Amd64
+            os: MacOS
+            arch: Arm64
           runtime:
             type: Docker
             spec: {}

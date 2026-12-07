@@ -4,12 +4,12 @@ Service CI checks out one Spring Boot repository and records its exact commit. B
 
 ## Pilot settings
 
-Use the existing GitHub and Docker Hub connectors and a Linux AMD64 Harness runner selected by linux-amd64. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
+Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Delegate 3.x selected by `macos-arm64`. Run the delegate and its Linux container engine before starting Service CI. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
 
 - Supply serviceRepository as a repository name under ATARDENT and serviceBranch as a short branch name. The service uses the Gradle wrapper and exposes a root Spring Boot bootJar. Service CI uses the Ardent unitTest task when available and otherwise uses test. The componentTest and blackBoxTest tasks must produce separate JUnit results.
 - Set architectureTest to enable archTest and coverageMinimum to a line coverage fraction to make coverage a gate. The default "report" generates coverage without a minimum. Native AOT preflight runs processAot and processTestAot when enabled. Set nativeTestPreflight=true to run the optional native preflight gate before queuing. The worker runs native tests again and tests the built native container.
 - Keep buildJvmImage and submitNative false for the first checks-only runs. This gives a pilot with no registry, queue, or Hetzner side effects. SCA, SAST and Qlty are blocking. The pilot service still needs its own startup smoke test and fixtures.
-- Set buildJvmImage=true on a Linux AMD64 runner that permits isolated Docker-in-Docker. The build uses Java 25 Distroless nonroot. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
+- Set buildJvmImage=true on the Mac runner when its container engine permits privileged Docker-in-Docker. The isolated builder uses a private Unix socket and creates a Java 25 Distroless nonroot image for `linux/amd64` deployment. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
 - Use a protected, reviewed branch for Golden SBOM baselines, one per service, runtime and platform. Approve changes to component identities and versions after review. Use separate runtime dependency and image inventories in the native path. An image scan of a stripped native executable cannot observe all dependencies that were linked into it.
 
 ## Ardent service conventions
