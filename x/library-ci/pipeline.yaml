@@ -224,7 +224,7 @@ pipeline:
                   name: Resolve Gradle dependency inventory
                   identifier: DependencyInventory
                   type: Run
-                  timeout: 15m
+                  timeout: 30m
                   spec:
                     connectorRef: dockerhubconnector
                     image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
