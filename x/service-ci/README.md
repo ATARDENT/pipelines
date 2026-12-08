@@ -31,10 +31,16 @@ Set up a GitHub Actions dispatcher in the queue repository with a schedule such 
 3. Build the produced ELF with Dockerfile.native. Start with gcr.io/distroless/static-debian13:nonroot for a fully static musl binary produced with --static --libc=musl. Verify linkage with readelf and then run the container. For a binary that still requires glibc, start with Distroless base or cc according to its actual libraries. Pin the approved base by digest. A scratch image can be smaller when the app supplies everything it needs, including CA roots and time-zone data if applicable.
 4. Scan the final image, validate and compare both CycloneDX inventories against approved native baselines, and pass the exact image archive and reports to the trusted publisher. Leave cloud provisioning and scheduling disabled until the worker and cleanup have been checked in a sandbox.
 
-## Release to GHCR
+## Release to Docker Hub
 
-The checked-in release-image.sh is a trusted-publisher entry point. Run it against the image archive from a successful build with a SHA, a GHCR repository, a release tag and the approved Golden SBOM. It requires the Docker and Crane clients authenticated to GHCR and installed Trivy, CycloneDX CLI and Cosign. Supply COSIGN_KEY and COSIGN_PUBLIC_KEY from the publishing environment. For a GitHub Actions release job, keyless signing is also an option with a trusted OIDC workflow identity. Verify by issuer and identity before promotion when adopting keyless signing.
+Create the service image repository in the Docker Hub account or organization you plan to publish to. On the trusted publisher, expose a Docker Hub username and an access token with read and write access to the destination repository. Use the same Docker client configuration for Docker, Crane and Cosign. Install Trivy and CycloneDX CLI, and set `COSIGN_KEY` and `COSIGN_PUBLIC_KEY` from the publishing environment.
 
-The script scans the exact archive again, requires the baseline, pushes an isolated candidate tag, signs and attests the resulting registry digest, verifies both, and then applies the release tag. Serialize releases to the same tag. Keep package credentials and signing keys in the trusted publishing environment. Configure a separate Harness Publish stage or a GitHub release job once the artifact store and signing mode are approved.
+```bash
+printf '%s' "$DOCKER_HUB_TOKEN" | docker login --username "$DOCKER_HUB_USERNAME" --password-stdin
+bash x/service-ci/scripts/release-image.sh "$IMAGE_TAR" "$COMMIT_SHA" \
+    "docker.io/$DOCKER_HUB_NAMESPACE/$IMAGE_REPOSITORY" "$RELEASE_TAG" "$GOLDEN_SBOM"
+```
 
-Index registration is a placeholder and makes no database calls. Production GHCR promotion and Hetzner worker scheduling require project setup. The local service sample supplies a basic Spring Boot test and GraalVM configuration, and needs separate component and black-box suites for a real pilot.
+The script scans the exact archive from a successful JVM or native build, checks it against the approved Golden SBOM, pushes a candidate tag, signs and attests the resulting digest, verifies both, and then applies the release tag. Serialize releases to the same tag. Run these commands separately after Service CI creates the archive. Keep Docker Hub credentials and signing keys in the trusted publishing environment.
+
+Index registration is a placeholder and makes no database calls. Hetzner worker scheduling requires project setup. The local service sample supplies a basic Spring Boot test and GraalVM configuration, and needs separate component and black-box suites for a real pilot.

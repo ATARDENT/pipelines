@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# Run on a trusted publisher with Docker and an authenticated GHCR client.
+# Run on a trusted publisher authenticated to Docker Hub.
 set -euo pipefail
 
 if (( $# != 5 )); then
-    echo "usage: $0 IMAGE_TAR COMMIT_SHA GHCR_REPOSITORY RELEASE_TAG GOLDEN_SBOM" >&2
+    echo "usage: $0 IMAGE_TAR COMMIT_SHA DOCKER_HUB_REPOSITORY RELEASE_TAG GOLDEN_SBOM" >&2
     exit 2
 fi
 
 archive=$1
 commit=$2
-repository=$3
+repository_path=${3#docker.io/}
 tag=$4
 golden=$5
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-[[ "$repository" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+$ ]]
+if [[ ! "$repository_path" =~ ^[a-z0-9][a-z0-9_-]*/[a-z0-9]+([._-]+[a-z0-9]+)*$ ]]; then
+    echo "Use docker.io/NAMESPACE/REPOSITORY or NAMESPACE/REPOSITORY for Docker Hub." >&2
+    exit 2
+fi
+repository="docker.io/$repository_path"
 [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
 [[ -f "$archive" && -f "$golden" ]]
 : "${COSIGN_KEY:?Set the trusted Cosign signing key or KMS URI.}"
