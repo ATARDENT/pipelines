@@ -12,7 +12,7 @@ The pipeline uses the existing `githubconnector`, `dockerhubconnector`, macOS AR
 
 ## Enable package publishing
 
-1. Enable the Package Registry in the destination GitLab project and set `gitlabMavenProjectId` in the active Harness YAML to that project's numeric ID. The default `gitlabMavenBaseUrl` is `https://gitlab.com`. For a self-managed instance, set it to its HTTPS origin in the YAML. The publisher uses the project's Maven endpoint under `/api/v4/projects/<id>/packages/maven`.
+1. Enable the Package Registry in the destination GitLab project. In Harness, create a Secret Text with identifier `gitlabMavenProjectId` in the same scope as `gitlabMavenUsername` and `gitlabMavenToken`. Store the numeric project ID as plain digits. The default `gitlabMavenBaseUrl` is `https://gitlab.com`. For a self-managed instance, set it to its HTTPS origin in the YAML. The publisher uses the project's Maven endpoint under `/api/v4/projects/<id>/packages/maven`.
 2. Make the Harness secrets `gitlabMavenUsername` and `gitlabMavenToken` available to Library CI. For a GitLab deploy token, store the token's own username and give it both `read_package_registry` and `write_package_registry` scopes. The publisher reads back each upload to verify its checksum.
 3. Put the updated publisher on the protected `main` branch of the `pipelines` repository. Run an approved protected library branch with `strictQuality=true`, a positive `coverageMinimum` fraction and `publishPackages=true`. Stable versions come from `gradle.properties`. To allow snapshot publication, set `snapshotPublishBranches` in the reviewed YAML to the space-separated exact names of approved protected branches. Snapshot versions include a stable branch hash.
 

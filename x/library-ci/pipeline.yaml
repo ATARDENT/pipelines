@@ -41,9 +41,6 @@ pipeline:
     - name: gitlabMavenBaseUrl
       type: String
       value: https://gitlab.com
-    - name: gitlabMavenProjectId
-      type: String
-      value: "0"
   stages:
     - stage:
         name: Verify and package library
@@ -116,17 +113,12 @@ pipeline:
                       LIBRARY_SNAPSHOT_BRANCHES: <+pipeline.variables.snapshotPublishBranches>
                       LIBRARY_QUALITY_STRICT: <+pipeline.variables.strictQuality>
                       LIBRARY_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
-                      GITLAB_MAVEN_PROJECT_ID: <+pipeline.variables.gitlabMavenProjectId>
                     command: |
                       set -euo pipefail
                       [[ "$LIBRARY_REPOSITORY" =~ ^[a-z0-9][a-z0-9._-]*$ ]]
                       [[ -n "$LIBRARY_BRANCH" && "$LIBRARY_BRANCH" != refs/* && "$LIBRARY_BRANCH" != -* ]]
                       git check-ref-format "refs/heads/$LIBRARY_BRANCH"
                       if [[ "$LIBRARY_PUBLISH" == true ]]; then
-                          if [[ ! "$GITLAB_MAVEN_PROJECT_ID" =~ ^[1-9][0-9]*$ ]]; then
-                              echo "Set gitlabMavenProjectId to the numeric GitLab project ID before enabling publishing." >&2
-                              exit 1
-                          fi
                           if [[ "$LIBRARY_REPOSITORY" != sharedlib || "$LIBRARY_QUALITY_STRICT" != true ||
                                 ! "$LIBRARY_COVERAGE_MINIMUM" =~ ^(0\.[0-9]*[1-9][0-9]*|1(\.0+)?)$ ]]; then
                               echo "Publishing requires the sharedlib profile, strict quality checks and a positive coverage threshold." >&2
@@ -458,12 +450,15 @@ pipeline:
                               shell: Bash
                               envVariables:
                                 GITLAB_MAVEN_BASE_URL: <+pipeline.variables.gitlabMavenBaseUrl>
-                                GITLAB_MAVEN_PROJECT_ID: <+pipeline.variables.gitlabMavenProjectId>
+                                GITLAB_MAVEN_PROJECT_ID: <+secrets.getValue("gitlabMavenProjectId")>
                                 GITLAB_MAVEN_USERNAME: <+secrets.getValue("gitlabMavenUsername")>
                                 GITLAB_MAVEN_TOKEN: <+secrets.getValue("gitlabMavenToken")>
                               command: |
                                 set -euo pipefail
-                                [[ "$GITLAB_MAVEN_PROJECT_ID" =~ ^[1-9][0-9]*$ ]]
+                                if [[ ! "${GITLAB_MAVEN_PROJECT_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+                                    echo "The gitlabMavenProjectId Harness secret must contain the numeric GitLab project ID." >&2
+                                    exit 1
+                                fi
                                 maven_repository="${GITLAB_MAVEN_BASE_URL%/}/api/v4/projects/$GITLAB_MAVEN_PROJECT_ID/packages/maven"
                                 java -cp '/usr/share/maven/lib/*' library-ci/publish-source/x/library-ci/scripts/Publish.java \
                                     library-ci/staged-maven library-ci/publish.tsv "$maven_repository"
