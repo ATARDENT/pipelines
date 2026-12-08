@@ -124,9 +124,9 @@ pipeline:
                               echo "Publishing requires the sharedlib profile, strict quality checks and a positive coverage threshold." >&2
                               exit 1
                           fi
-                          read -r -a snapshot_branches <<< "$LIBRARY_SNAPSHOT_BRANCHES"
                           if [[ "$LIBRARY_BRANCH" != main ]]; then
-                              for allowed_branch in "${snapshot_branches[@]}"; do
+                              read -r -a snapshot_branches <<< "${LIBRARY_SNAPSHOT_BRANCHES:-}"
+                              for allowed_branch in "${snapshot_branches[@]-}"; do
                                   if [[ "$allowed_branch" == "$LIBRARY_BRANCH" ]]; then exit 0; fi
                               done
                               echo "This branch is outside the snapshot publishing policy." >&2
