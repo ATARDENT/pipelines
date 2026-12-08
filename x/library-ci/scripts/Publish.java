@@ -1,5 +1,6 @@
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -29,24 +30,21 @@ import org.eclipse.aether.transport.http.HttpTransporterFactory;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
 
 final class Publish {
+    private static final String REPOSITORY_ID = "library-ci";
+
     record Entry(Artifact artifact, String sha256) {}
 
     public static void main(String[] args) throws Exception {
         if (args.length != 3) {
             throw new IllegalArgumentException("Usage: Publish.java <staging> <manifest.tsv> <repository>");
         }
-        var url = java.net.URI.create(args[2]);
-        if (!("https".equals(url.getScheme()) && "maven.pkg.github.com".equals(url.getHost())
-                && url.getRawUserInfo() == null && url.getRawQuery() == null && url.getRawFragment() == null
-                && url.getRawPath().matches("/atardent/[a-z0-9][a-z0-9._-]*"))
-                && !"file".equals(url.getScheme())) {
-            throw new IllegalArgumentException("Invalid Maven repository");
-        }
-        var remote = new RemoteRepository.Builder("library-ci", "default", args[2]);
-        if ("https".equals(url.getScheme())) {
+        var url = URI.create(args[2]);
+        var remote = new RemoteRepository.Builder(REPOSITORY_ID, "default", args[2]);
+        if (!"file".equals(url.getScheme())) {
+            validateGitLabRepository(url);
             remote.setAuthentication(new AuthenticationBuilder()
-                    .addUsername(requiredEnv("GITHUB_PACKAGES_USERNAME"))
-                    .addPassword(requiredEnv("GITHUB_PACKAGES_TOKEN"))
+                    .addUsername(requiredEnv("GITLAB_MAVEN_USERNAME"))
+                    .addPassword(requiredEnv("GITLAB_MAVEN_TOKEN"))
                     .build());
         }
         var repository = remote.build();
@@ -78,6 +76,23 @@ final class Publish {
                 throw new IOException("Publication may be partial for " + coordinate, failure);
             }
         }
+    }
+
+    private static void validateGitLabRepository(URI url) {
+        var base = URI.create(System.getenv().getOrDefault("GITLAB_MAVEN_BASE_URL", "https://gitlab.com"));
+        if (!isHttpsEndpoint(base) || !(base.getRawPath().isEmpty() || "/".equals(base.getRawPath()))) {
+            throw new IllegalArgumentException("GITLAB_MAVEN_BASE_URL must be an HTTPS origin");
+        }
+        if (!isHttpsEndpoint(url) || !base.getHost().equalsIgnoreCase(url.getHost())
+                || base.getPort() != url.getPort()
+                || !url.getRawPath().matches("/api/v4/projects/[1-9][0-9]*/packages/maven")) {
+            throw new IllegalArgumentException("Expected the configured GitLab project Maven endpoint");
+        }
+    }
+
+    private static boolean isHttpsEndpoint(URI url) {
+        return "https".equals(url.getScheme()) && url.getHost() != null
+                && url.getRawUserInfo() == null && url.getRawQuery() == null && url.getRawFragment() == null;
     }
 
     private static Map<String, List<Entry>> readEntries(Path staging, Path manifest) throws Exception {
@@ -112,6 +127,8 @@ final class Publish {
 
     private static DefaultRepositorySystemSession session(RepositorySystem system) throws IOException {
         var session = MavenRepositorySystemUtils.newSession();
+        // GitLab may return 404 for private packages when a request arrives without credentials.
+        session.setConfigProperty("aether.connector.http.preemptiveAuth." + REPOSITORY_ID, true);
         var local = new LocalRepository(Files.createTempDirectory("library-ci-maven-").toFile());
         session.setLocalRepositoryManager(system.newLocalRepositoryManager(session, local));
         return session;
