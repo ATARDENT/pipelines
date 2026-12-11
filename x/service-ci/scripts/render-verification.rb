@@ -5,7 +5,7 @@ require "pathname"
 require "yaml"
 
 source = Pathname.new(ARGV.fetch(0)).expand_path
-pipeline = YAML.safe_load(File.read(File.expand_path("../verify-pipeline.yaml", __dir__))).fetch("pipeline")
+pipeline = YAML.safe_load(File.read(File.expand_path("../verify-pipeline.yaml", __dir__)), aliases: true).fetch("pipeline")
 manifest = source.join("manifest.yaml")
 config = manifest.file? ? YAML.safe_load(manifest.read) : nil
 abort "CI manifest must be a mapping." unless config.nil? || config.is_a?(Hash)
@@ -30,13 +30,18 @@ pipeline.fetch("variables").each do |variable|
   variable["value"] = value
 end
 
-steps = pipeline.fetch("stages").first.fetch("stage").fetch("spec").fetch("execution").fetch("steps")
-checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
-checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = ENV.fetch("SERVICE_COMMIT")
+workspace, parallel = pipeline.fetch("stages")
+commit = ENV.fetch("SERVICE_COMMIT")
+workspace.fetch("stage").dig("spec", "execution", "steps").first.fetch("step")
+         .fetch("spec").fetch("envVariables")["SERVICE_COMMIT"] = commit
 
-build_lanes = steps.find { |entry| entry.key?("parallel") }.fetch("parallel")
-verify = build_lanes.find { |entry| entry.dig("stepGroup", "identifier") == "Verify" }.fetch("stepGroup")
-verification_steps = verify.fetch("steps")
+verify, package = parallel.fetch("parallel").map { |entry| entry.fetch("stage") }
+verification_steps = verify.dig("spec", "execution", "steps")
+package_steps = package.dig("spec", "execution", "steps")
+[verification_steps, package_steps].each do |steps|
+  checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
+  checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = commit
+end
 log_index = verification_steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
 log_template = verification_steps.fetch(log_index).fetch("step")
 log_steps = services.keys.map do |name|
