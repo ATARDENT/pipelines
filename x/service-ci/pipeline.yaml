@@ -96,11 +96,13 @@ pipeline:
                       case "$machine" in
                           arm64|aarch64)
                               architecture=arm64
+                              semgrep_digest=e7d6466bffd81a01df6be50dd8ca8a3706f2241c5d9b172624fe89655e683a2e
                               trivy_digest=55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
                               cyclonedx_digest=f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
                               ;;
                           amd64|x86_64)
                               architecture=amd64
+                              semgrep_digest=5a8029dce1478ec21b3735d5d1e67c859027d64284024341ebc405870eb02009
                               trivy_digest=ee940acbf1f58ebadb42d01434ce4609530bf1b52536afbd1eee66cd7123c5c9
                               cyclonedx_digest=9a37575fb51fcaed3a4c62dddba091c46ffc867712e46bdb6cdf219a7e90a061
                               ;;
@@ -109,10 +111,12 @@ pipeline:
                               exit 1
                               ;;
                       esac
+                      export SEMGREP_IMAGE="semgrep/semgrep:1.153.0@sha256:$semgrep_digest"
                       export TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:$trivy_digest"
                       export CYCLONEDX_IMAGE="cyclonedx/cyclonedx-cli:0.33.1@sha256:$cyclonedx_digest"
                       printf 'Runner architecture: %s\nTrivy image: %s\nCycloneDX image: %s\n' "$architecture" "$TRIVY_IMAGE" "$CYCLONEDX_IMAGE"
                     outputVariables:
+                      - name: SEMGREP_IMAGE
                       - name: TRIVY_IMAGE
                       - name: CYCLONEDX_IMAGE
               - step:
@@ -373,22 +377,9 @@ pipeline:
                                   --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
                           fi
                   - stepGroup:
-                      name: Prepare Semgrep and run SAST
+                      name: Scan source with Semgrep
                       identifier: StaticScan
                       steps:
-                        - step:
-                            name: Prepare pinned Semgrep and local rules
-                            identifier: PrepareSemgrep
-                            type: Run
-                            timeout: 20m
-                            spec:
-                              connectorRef: dockerhubconnector
-                              image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
-                              shell: Sh
-                              command: |
-                                set -eu
-                                semgrep --version
-                                test -s service-ci/tools/x/library-ci/policy/semgrep.yaml
                         - step:
                             name: Run Semgrep source scan
                             identifier: ScanSource
@@ -396,14 +387,22 @@ pipeline:
                             timeout: 20m
                             spec:
                               connectorRef: dockerhubconnector
-                              image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                              image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.SEMGREP_IMAGE>
                               shell: Sh
                               command: |
                                 set -eu
                                 workspace="$PWD/service-ci"
+                                report="$workspace/reports/semgrep.json"
                                 cd "$workspace/scan-source"
+                                scan_exit=0
                                 semgrep scan --metrics off --disable-version-check --strict --error \
-                                    --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$workspace/reports/semgrep.json" .
+                                    --jobs 1 --timeout 60 --timeout-threshold 0 \
+                                    --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$report" . \
+                                    || scan_exit=$?
+                                if [ "$scan_exit" -ne 0 ]; then
+                                  printf 'Semgrep scan failed with exit code %s. Check semgrep.json for scan errors or findings.\n' "$scan_exit" >&2
+                                  exit "$scan_exit"
+                                fi
               - step:
                   name: Run Trivy dependency scan
                   identifier: ScanDependencies
