@@ -74,7 +74,6 @@ pipeline:
             type: String
             value: /tmp
         spec:
-          # CheckoutService selects the remote's Git object format.
           cloneCodebase: false
           platform:
             os: MacOS
@@ -253,7 +252,7 @@ pipeline:
                       identifier: CodeChecks
                       steps:
                         - step:
-                            name: Run Gradle suites, package service and generate SBOM
+                            name: Run Gradle suites package service and generate SBOM
                             identifier: TestAndPackage
                             type: Run
                             timeout: 35m
