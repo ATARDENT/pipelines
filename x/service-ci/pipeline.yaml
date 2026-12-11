@@ -219,6 +219,27 @@ pipeline:
                       set -euo pipefail
                       export PATH="$PATH:$HOME/.rd/bin"
                       ruby service-ci/tools/x/service-ci/scripts/ci-dependencies.rb "$PWD/service-ci"
+                      logs=(service-ci/reports/test-dependencies/*.log)
+                      export HAS_CI_DEPENDENCIES=false
+                      if [[ -f "${logs[0]}" ]]; then
+                        export HAS_CI_DEPENDENCIES=true
+                      fi
+                    outputVariables:
+                      - name: HAS_CI_DEPENDENCIES
+              - step:
+                  name: Follow test dependency logs
+                  identifier: FollowTestDependencyLogs
+                  type: Background
+                  when:
+                    stageStatus: Success
+                    condition: <+execution.steps.StartTestDependencies.output.outputVariables.HAS_CI_DEPENDENCIES> == "true"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Sh
+                    command: |
+                      set -eu
+                      exec tail -n +1 -F -- service-ci/reports/test-dependencies/*.log
               - parallel:
                   - stepGroup:
                       name: Build and test service
