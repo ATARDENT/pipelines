@@ -26,10 +26,12 @@ Use `testEnvironment` to pass string environment variables to Gradle, including 
 
 ## Test layout
 
-**Verify and Package Service** shows **Verify** and **Package** in parallel in the same CI workspace. Verify runs the tests and source scans. Package uses the same checked-out commit and runs alongside Verify. Artifact uploads wait for both groups to complete successfully.
+**Verify and Package Service** contains three sibling CI stages. **Build Workspace** validates and prints the service revision selected at discovery. **Verify** and **Package** then run in parallel, checking out that same revision in their own workspaces. Verify runs the tests and source scans.
 
-- **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. Shared setup prepares the JAR and Trivy database before Verify and Package begin. JVM builds and scans the image using a separate image context, then validates the image SBOM and compares it with the approved baseline in parallel.
+- **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. It prepares its JAR and Trivy database, builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
 - **Native** runs when `buildMode=native`. It records the native build request for the downstream worker and submits it for main when `submitNative=true`.
+
+With `uploadArtifacts=true`, Verify uploads the reports and service JAR as `service-ci-<run>.tar.gz`. Package uploads its own artifacts as `service-ci-<run>-package.tar.gz`. Each stage uploads after its own work succeeds.
 
 Set the Harness `testLayout` input to `existing` to keep the current Gradle checks, including the `test` fallback when no dedicated `unitTest` task exists. This is the default for services and existing input sets. Select `split` for the new named steps. The service must supply `unitTest`, `componentTest` and `blackBoxTest` through its Gradle build or the Ardent plugins. Choose `architectureTest=true` only when it also supplies `archTest`.
 
