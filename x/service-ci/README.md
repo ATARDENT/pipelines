@@ -1,6 +1,6 @@
 # Service CI
 
-Service CI checks out one Spring Boot repository and records its exact commit. Build and test run in parallel with Trivy SCA and Semgrep SAST. The two groups have separate worktrees and Gradle caches within the same Harness stage. The native queue submission runs in a fresh stage with its own GitHub credential.
+Service CI checks out one Spring Boot repository and records its exact commit. One Gradle invocation builds and tests the service and generates a CycloneDX SBOM from its runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans that SBOM afterward. Semgrep scans the separate source checkout in parallel. The native queue submission runs in a fresh stage with its own GitHub credential.
 
 ## Pilot settings
 
@@ -13,6 +13,12 @@ Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Dele
 - Keep buildJvmImage and submitNative false for the first checks-only runs. This gives a pilot with no registry, queue, or Hetzner side effects. SCA, SAST and Qlty are blocking. The pilot service still needs its own startup smoke test and fixtures.
 - Set buildJvmImage=true on the Mac runner when its container engine permits privileged Docker-in-Docker. The isolated builder uses a private Unix socket and creates a Java 25 Distroless nonroot image for `linux/amd64` deployment. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
 - Use a protected, reviewed branch for Golden SBOM baselines, one per service, runtime and platform. Approve changes to component identities and versions after review. Use separate runtime dependency and image inventories in the native path. An image scan of a stripped native executable cannot observe all dependencies that were linked into it.
+
+## Gradle cache on the macOS runner
+
+The Gradle build restores and saves a local snapshot under `~/Library/Caches/harness/service-ci/gradle-v1` on the Delegate. A snapshot contains the Gradle module cache and wrapper distributions for one service repository, branch and runner architecture. The first run on a Delegate populates its cache. Later runs on the same Delegate copy the snapshot into their own workspace before Gradle starts. Each run writes a separate Gradle home.
+
+Look for **Restored Gradle dependencies and wrapper cache** in the restore step to confirm a cache hit. Gradle still downloads missing dependencies and refreshes changing dependencies on its normal schedule. A missing or unreadable snapshot allows the build to run with an empty cache.
 
 ## Ardent service conventions
 

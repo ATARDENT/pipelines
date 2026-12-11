@@ -191,13 +191,69 @@ pipeline:
                       git -C service-ci/scan-source checkout --quiet --detach "$SERVICE_COMMIT"
                     outputVariables:
                       - name: SERVICE_COMMIT
+              - step:
+                  name: Restore Gradle dependencies and wrapper cache
+                  identifier: RestoreGradleCache
+                  type: Run
+                  timeout: 5m
+                  spec:
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                    command: |
+                      if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh restore; then
+                        printf 'Gradle cache restore failed. Continuing with a cold Gradle home.\n' >&2
+                      fi
+              - step:
+                  name: Start notification test PostgreSQL
+                  identifier: testpostgres
+                  type: Background
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.serviceRepository> == "ms_trans_event_notif"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+                    envVariables:
+                      POSTGRES_DB: notifications
+                      POSTGRES_USER: notif
+                      POSTGRES_PASSWORD: notif_test
+              - step:
+                  name: Wait for notification test PostgreSQL
+                  identifier: WaitForTestPostgres
+                  type: Run
+                  timeout: 3m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.serviceRepository> == "ms_trans_event_notif"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+                    shell: Bash
+                    envVariables:
+                      PGHOST: testpostgres
+                      PGDATABASE: notifications
+                      PGUSER: notif
+                      PGPASSWORD: notif_test
+                      PGCONNECT_TIMEOUT: "2"
+                    command: |
+                      set -eu
+                      for attempt in {1..30}; do
+                        if psql -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1; then
+                          exit 0
+                        fi
+                        sleep 2
+                      done
+                      printf 'Notification test PostgreSQL did not accept a connection.\n' >&2
+                      exit 1
               - parallel:
                   - stepGroup:
                       name: Build and test service
                       identifier: CodeChecks
                       steps:
                         - step:
-                            name: Run Gradle suites and check code and coverage
+                            name: Run Gradle suites, package service and generate SBOM
                             identifier: TestAndPackage
                             type: Run
                             timeout: 35m
@@ -209,13 +265,35 @@ pipeline:
                                 SERVICE_ARCHITECTURE: <+pipeline.variables.architectureTest>
                                 SERVICE_AOT: <+pipeline.variables.nativeAotPreflight>
                                 SERVICE_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
+                                SERVICE_REPO: <+pipeline.variables.serviceRepository>
                               command: |
+                                if [[ "$SERVICE_REPO" == ms_trans_event_notif ]]; then
+                                  export NOTIFICATION_DB_URL=jdbc:postgresql://testpostgres:5432/notifications
+                                  export NOTIFICATION_DB_USER=notif
+                                  export NOTIFICATION_DB_PASSWORD=notif_test
+                                fi
                                 SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" build
                               reports:
                                 type: JUnit
                                 spec:
                                   paths:
                                     - service-ci/source/**/build/test-results/*/TEST-*.xml
+                        - step:
+                            name: Save Gradle dependencies and wrapper cache
+                            identifier: SaveGradleCache
+                            type: Run
+                            timeout: 5m
+                            when:
+                              stageStatus: All
+                            spec:
+                              shell: Bash
+                              envVariables:
+                                SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                                SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                              command: |
+                                if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh save; then
+                                  printf 'Gradle cache save failed. Continuing without a cache update.\n' >&2
+                                fi
                         - step:
                             name: Run optional GraalVM native preflight tests
                             identifier: NativePreflightTests
@@ -264,89 +342,76 @@ pipeline:
                                     cp "$workspace/tools/x/library-ci/policy/qlty.toml" .qlty/qlty.toml
                                 fi
                                 QLTY_TELEMETRY=off "$workspace/tools/qlty" check --all --no-fix --no-progress --fail-level high 2>&1 | tee "$workspace/reports/qlty.txt"
+                  - step:
+                      name: Prepare Trivy database
+                      identifier: PrepareTrivy
+                      type: Run
+                      timeout: 20m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
+                        shell: Sh
+                        command: |
+                          set -eu
+                          trivy --version
+                          if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                              --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
+                              echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
+                              trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                  --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
+                          fi
                   - stepGroup:
-                      name: Scan service source and dependencies
-                      identifier: SourceSecurity
+                      name: Prepare Semgrep and run SAST
+                      identifier: StaticScan
                       steps:
-                        - parallel:
-                            - stepGroup:
-                                name: Prepare Trivy and run SCA
-                                identifier: DependencyScan
-                                steps:
-                                  - step:
-                                      name: Prepare Trivy database
-                                      identifier: PrepareTrivy
-                                      type: Run
-                                      timeout: 20m
-                                      spec:
-                                        connectorRef: dockerhubconnector
-                                        image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
-                                        shell: Sh
-                                        command: |
-                                          set -eu
-                                          trivy --version
-                                          if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                              --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
-                                              echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
-                                              trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                                  --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
-                                          fi
-                                  - step:
-                                      name: Resolve Gradle runtime dependencies
-                                      identifier: Inventory
-                                      type: Run
-                                      timeout: 30m
-                                      spec:
-                                        connectorRef: dockerhubconnector
-                                        image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                        shell: Bash
-                                        command: |
-                                          SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" inventory
-                                  - step:
-                                      name: Run Trivy dependency scan
-                                      identifier: ScanDependencies
-                                      type: Run
-                                      timeout: 20m
-                                      spec:
-                                        connectorRef: dockerhubconnector
-                                        image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
-                                        shell: Sh
-                                        command: |
-                                          set -eu
-                                          trivy --cache-dir service-ci/trivy-cache sbom --skip-db-update --no-progress --severity HIGH,CRITICAL --exit-code 1 \
-                                              --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
-                            - stepGroup:
-                                name: Prepare Semgrep and run SAST
-                                identifier: StaticScan
-                                steps:
-                                  - step:
-                                      name: Prepare pinned Semgrep and local rules
-                                      identifier: PrepareSemgrep
-                                      type: Run
-                                      timeout: 20m
-                                      spec:
-                                        connectorRef: dockerhubconnector
-                                        image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
-                                        shell: Sh
-                                        command: |
-                                          set -eu
-                                          semgrep --version
-                                          test -s service-ci/tools/x/library-ci/policy/semgrep.yaml
-                                  - step:
-                                      name: Run Semgrep source scan
-                                      identifier: ScanSource
-                                      type: Run
-                                      timeout: 20m
-                                      spec:
-                                        connectorRef: dockerhubconnector
-                                        image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
-                                        shell: Sh
-                                        command: |
-                                          set -eu
-                                          workspace="$PWD/service-ci"
-                                          cd "$workspace/scan-source"
-                                          semgrep scan --metrics off --disable-version-check --strict --error \
-                                              --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$workspace/reports/semgrep.json" .
+                        - step:
+                            name: Prepare pinned Semgrep and local rules
+                            identifier: PrepareSemgrep
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                              shell: Sh
+                              command: |
+                                set -eu
+                                semgrep --version
+                                test -s service-ci/tools/x/library-ci/policy/semgrep.yaml
+                        - step:
+                            name: Run Semgrep source scan
+                            identifier: ScanSource
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: semgrep/semgrep:1.153.0@sha256:6fe804189b0cc51d2f174882a228666ddb8835685bced62ab3aa8b231b7e6af1
+                              shell: Sh
+                              command: |
+                                set -eu
+                                workspace="$PWD/service-ci"
+                                cd "$workspace/scan-source"
+                                semgrep scan --metrics off --disable-version-check --strict --error \
+                                    --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$workspace/reports/semgrep.json" .
+              - step:
+                  name: Run Trivy dependency scan
+                  identifier: ScanDependencies
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
+                    shell: Sh
+                    command: |
+                      set -eu
+                      if [ ! -s service-ci/reports/source-sbom.json ]; then
+                          echo 'The Gradle build did not produce a dependency SBOM for Trivy.' >&2
+                          exit 1
+                      fi
+                      trivy --cache-dir service-ci/trivy-cache sbom --skip-db-update --no-progress --severity HIGH,CRITICAL --exit-code 1 \
+                          --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
+                  when:
+                    stageStatus: All
+                    condition: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.PrepareTrivy.status> == "SUCCEEDED"
               - step:
                   name: Build distroless JVM image
                   identifier: BuildJvm
