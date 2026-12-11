@@ -357,7 +357,24 @@ pipeline:
                                     mkdir -p .qlty
                                     cp "$workspace/tools/x/library-ci/policy/qlty.toml" .qlty/qlty.toml
                                 fi
-                                QLTY_TELEMETRY=off "$workspace/tools/qlty" check --all --no-fix --no-progress --fail-level high 2>&1 | tee "$workspace/reports/qlty.txt"
+                                export QLTY_TELEMETRY=off
+                                qlty="$workspace/tools/qlty"
+                                {
+                                  for attempt in 1 2 3; do
+                                    install_exit=0
+                                    "$qlty" check --all --no-fix --no-progress --install-only || install_exit=$?
+                                    if (( install_exit == 0 )); then
+                                      break
+                                    fi
+                                    if (( attempt == 3 )); then
+                                      printf 'Qlty tool installation failed after %s attempts.\n' "$attempt" >&2
+                                      exit "$install_exit"
+                                    fi
+                                    printf 'Qlty tool installation failed on attempt %s. Retrying.\n' "$attempt" >&2
+                                    sleep "$((attempt * 5))"
+                                  done
+                                  "$qlty" check --all --no-fix --no-progress --fail-level high
+                                } 2>&1 | tee "$workspace/reports/qlty.txt"
                   - step:
                       name: Prepare Trivy database
                       identifier: PrepareTrivy
