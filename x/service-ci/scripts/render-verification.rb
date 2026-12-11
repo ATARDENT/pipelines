@@ -18,7 +18,12 @@ services.each_key do |name|
 end
 
 pipeline.fetch("variables").each do |variable|
-  value = ENV.fetch(variable.fetch("name"))
+  name = variable.fetch("name")
+  value = ENV.fetch(name) do
+    default = variable.fetch("value")
+    abort "Missing Service CI input: #{name}." if default.empty?
+    default
+  end
   if value.include?("<" + "+") || value.include?("$" + "{{")
     abort "Service CI inputs must resolve to literal values."
   end

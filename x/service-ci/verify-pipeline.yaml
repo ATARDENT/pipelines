@@ -47,6 +47,15 @@ pipeline:
     - name: artifactRegion
       type: String
       value: ""
+    - name: submitNative
+      type: String
+      value: "false"
+    - name: nativeQueueRepository
+      type: String
+      value: "ATARDENT/native-build-queue"
+    - name: nativeQueueBranch
+      type: String
+      value: "main"
   stages:
     - stage:
         name: Build workspace
@@ -165,6 +174,46 @@ pipeline:
                       if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh restore; then
                         printf 'Gradle cache restore failed. Continuing with a cold Gradle home.\n' >&2
                       fi
+              - stepGroup:
+                  name: Prepare build inputs
+                  identifier: PrepareBuildInputs
+                  steps:
+                    - parallel:
+                        - step:
+                            name: Prepare Trivy database
+                            identifier: PrepareTrivy
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                              shell: Sh
+                              command: |
+                                set -eu
+                                trivy --version
+                                if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                    --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
+                                    echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
+                                    trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                        --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
+                                fi
+                        - step:
+                            name: Prepare JVM image context
+                            identifier: PrepareJvmImageContext
+                            type: Run
+                            timeout: 35m
+                            when:
+                              stageStatus: Success
+                              condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                              shell: Bash
+                              command: |
+                                set -euo pipefail
+                                SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/verify.sh jar
+                                mkdir -p service-ci/jvm-image-context
+                                cp service-ci/image-context/service.jar service-ci/jvm-image-context/service.jar
               - parallel:
                   - stepGroup:
                       name: Verify
@@ -462,24 +511,6 @@ pipeline:
                                             done
                                             "$qlty" check --all --no-fix --no-progress --fail-level high
                                           } 2>&1 | tee "$workspace/reports/qlty.txt"
-                            - step:
-                                name: Prepare Trivy database
-                                identifier: PrepareTrivy
-                                type: Run
-                                timeout: 20m
-                                spec:
-                                  connectorRef: dockerhubconnector
-                                  image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
-                                  shell: Sh
-                                  command: |
-                                    set -eu
-                                    trivy --version
-                                    if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                        --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
-                                        echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
-                                        trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                            --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
-                                    fi
                             - stepGroup:
                                 name: Scan source with Semgrep
                                 identifier: StaticScan
@@ -526,31 +557,6 @@ pipeline:
                                     --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
                             when:
                               stageStatus: All
-                              condition: <+execution.steps.Verify.steps.PrepareTrivy.status> == "SUCCEEDED"
-                        - step:
-                            name: Signal verification passed
-                            identifier: SignalVerificationPassed
-                            type: Run
-                            timeout: 1m
-                            when:
-                              stageStatus: Success
-                              condition: (<+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true") || <+pipeline.variables.buildMode> == "native"
-                            spec:
-                              shell: Bash
-                              command: |
-                                touch service-ci/.verification-passed
-                        - step:
-                            name: Signal verification failed
-                            identifier: SignalVerificationFailed
-                            type: Run
-                            timeout: 1m
-                            when:
-                              stageStatus: Failure
-                              condition: (<+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true") || <+pipeline.variables.buildMode> == "native"
-                            spec:
-                              shell: Bash
-                              command: |
-                                touch service-ci/.verification-failed
                   - stepGroup:
                       name: Package
                       identifier: Package
@@ -558,22 +564,6 @@ pipeline:
                         stageStatus: Success
                         condition: (<+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true") || <+pipeline.variables.buildMode> == "native"
                       steps:
-                        - step:
-                            name: Wait for verification
-                            identifier: WaitForVerification
-                            type: Run
-                            timeout: 4h
-                            spec:
-                              shell: Bash
-                              command: |
-                                set -eu
-                                while [[ ! -f service-ci/.verification-passed ]]; do
-                                  if [[ -f service-ci/.verification-failed ]]; then
-                                    printf 'Verification failed. Stopping packaging.\n' >&2
-                                    exit 1
-                                  fi
-                                  sleep 2
-                                done
                         - stepGroup:
                             name: JVM
                             identifier: PackageJvm
@@ -610,7 +600,7 @@ pipeline:
                                       commit=$(cat service-ci/commit)
                                       docker build --platform linux/amd64 --file service-ci/tools/x/service-ci/Dockerfile.jvm \
                                           --label "org.opencontainers.image.revision=$commit" \
-                                          --tag "service-ci:$commit" service-ci/image-context
+                                          --tag "service-ci:$commit" service-ci/jvm-image-context
                                       docker save --output service-ci/service-image.tar "service-ci:$commit"
                               - step:
                                   name: Scan JVM image and generate its SBOM
@@ -623,9 +613,11 @@ pipeline:
                                     shell: Sh
                                     command: |
                                       set -eu
-                                      trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                                      mkdir -p service-ci/trivy-image-cache/db
+                                      cp -R service-ci/trivy-cache/db/. service-ci/trivy-image-cache/db/
+                                      trivy --cache-dir service-ci/trivy-image-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
                                           --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json
-                                      trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                                      trivy --cache-dir service-ci/trivy-image-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
                                           --format cyclonedx --output service-ci/reports/image-sbom.json
                               - parallel:
                                   - step:
@@ -692,6 +684,29 @@ pipeline:
                                       (work / "native-request.json").write_text(json.dumps(request, indent=2) + "\n")
                                       print(json.dumps(request))
                                       PY
+                              - step:
+                                  name: Submit approved main commit to GitHub queue
+                                  identifier: SubmitNative
+                                  type: Run
+                                  timeout: 20m
+                                  when:
+                                    stageStatus: Success
+                                    condition: <+pipeline.variables.submitNative> == "true" && <+pipeline.variables.serviceBranch> == "main"
+                                  spec:
+                                    connectorRef: dockerhubconnector
+                                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                                    shell: Bash
+                                    envVariables:
+                                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                                      GITHUB_TOKEN: <+secrets.getValue("serviceNativeQueueToken")>
+                                      GITHUB_INDEX_REPO: <+pipeline.variables.nativeQueueRepository>
+                                      GITHUB_INDEX_BRANCH: <+pipeline.variables.nativeQueueBranch>
+                                    command: |
+                                      set -euo pipefail
+                                      SERVICE_COMMIT=$(cat service-ci/commit)
+                                      [[ "$SERVICE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+                                      python3 service-ci/tools/x/library-ci/scripts/append_index.py --file queues/native.json --type service \
+                                          --repo "ATARDENT/$SERVICE_REPO" --commit "$SERVICE_COMMIT"
               - step:
                   name: Bundle verified artifacts
                   identifier: BundleVerifiedArtifacts
