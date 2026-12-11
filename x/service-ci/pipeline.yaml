@@ -64,7 +64,7 @@ pipeline:
       value: <+input>.default(ap-southeast-1)
   stages:
     - stage:
-        name: Discover CI dependencies
+        name: Start Build
         identifier: DiscoverDependencies
         type: CI
         delegateSelectors:
@@ -172,7 +172,7 @@ pipeline:
                       artifactBucket: <+pipeline.variables.artifactBucket>
                       artifactRegion: <+pipeline.variables.artifactRegion>
     - stage:
-        name: Verify and package service
+        name: Service build
         identifier: RunVerification
         type: Dynamic
         spec:

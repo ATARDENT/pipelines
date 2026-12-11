@@ -72,42 +72,6 @@ pipeline:
           execution:
             steps:
               - step:
-                  name: Detect runner architecture
-                  identifier: DetectRunnerArchitecture
-                  type: Run
-                  timeout: 2m
-                  spec:
-                    shell: Sh
-                    command: |
-                      set -eu
-                      machine=$(uname -m)
-                      case "$machine" in
-                          arm64|aarch64)
-                              architecture=arm64
-                              semgrep_digest=e7d6466bffd81a01df6be50dd8ca8a3706f2241c5d9b172624fe89655e683a2e
-                              trivy_digest=55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
-                              cyclonedx_digest=f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
-                              ;;
-                          amd64|x86_64)
-                              architecture=amd64
-                              semgrep_digest=5a8029dce1478ec21b3735d5d1e67c859027d64284024341ebc405870eb02009
-                              trivy_digest=ee940acbf1f58ebadb42d01434ce4609530bf1b52536afbd1eee66cd7123c5c9
-                              cyclonedx_digest=9a37575fb51fcaed3a4c62dddba091c46ffc867712e46bdb6cdf219a7e90a061
-                              ;;
-                          *)
-                              printf 'Unsupported runner architecture: %s\n' "$machine" >&2
-                              exit 1
-                              ;;
-                      esac
-                      export SEMGREP_IMAGE="semgrep/semgrep:1.153.0@sha256:$semgrep_digest"
-                      export TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:$trivy_digest"
-                      export CYCLONEDX_IMAGE="cyclonedx/cyclonedx-cli:0.33.1@sha256:$cyclonedx_digest"
-                      printf 'Runner architecture: %s\nTrivy image: %s\nCycloneDX image: %s\n' "$architecture" "$TRIVY_IMAGE" "$CYCLONEDX_IMAGE"
-                    outputVariables:
-                      - name: SEMGREP_IMAGE
-                      - name: TRIVY_IMAGE
-                      - name: CYCLONEDX_IMAGE
-              - step:
                   name: Validate service inputs
                   identifier: Inputs
                   type: Run
@@ -223,321 +187,325 @@ pipeline:
                     command: |
                       set -eu
                       exec tail -n +1 -F -- service-ci/reports/test-dependencies/*.log
-              - parallel:
-                  - stepGroup:
-                      name: Build and test service
-                      identifier: CodeChecks
-                      failureStrategies:
-                        - onFailure:
-                            errors:
-                              - AllErrors
-                            action:
-                              type: MarkAsFailure
-                      steps:
-                        - step:
-                            name: Run Gradle suites package service and generate SBOM
-                            identifier: TestAndPackage
-                            type: Run
-                            timeout: 35m
-                            when:
-                              stageStatus: Success
-                              condition: <+pipeline.variables.testLayout> == "existing"
-                            spec:
-                              connectorRef: dockerhubconnector
-                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                              shell: Bash
-                              command: |
-                                set -euo pipefail
-                                if [[ -f service-ci/test-dependencies.env ]]; then
-                                  source service-ci/test-dependencies.env
-                                fi
-                                SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" build
-                              reports:
-                                type: JUnit
-                                spec:
-                                  paths:
-                                    - service-ci/source/**/build/test-results/*/TEST-*.xml
-                        - step:
-                            name: Unit test
-                            identifier: UnitTest
-                            type: Run
-                            timeout: 35m
-                            when:
-                              stageStatus: All
-                              condition: <+pipeline.variables.testLayout> == "split"
-                            spec:
-                              connectorRef: dockerhubconnector
-                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                              shell: Bash
-                              command: |
-                                SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" unit
-                              reports:
-                                type: JUnit
-                                spec:
-                                  paths:
-                                    - service-ci/reports/junit/unit/TEST-*.xml
+              - stepGroup:
+                  name: Build and scan
+                  identifier: BuildAndScan
+                  steps:
+                    - parallel:
                         - stepGroup:
-                            name: Integration Test
-                            identifier: IntegrationTests
-                            when:
-                              stageStatus: All
-                              condition: <+pipeline.variables.testLayout> == "split"
+                            name: Build and test service
+                            identifier: CodeChecks
+                            failureStrategies:
+                              - onFailure:
+                                  errors:
+                                    - AllErrors
+                                  action:
+                                    type: MarkAsFailure
                             steps:
                               - step:
-                                  name: Component Test
-                                  identifier: ComponentTest
+                                  name: Run Gradle suites package service and generate SBOM
+                                  identifier: TestAndPackage
                                   type: Run
                                   timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" component
-                                    reports:
-                                      type: JUnit
-                                      spec:
-                                        paths:
-                                          - service-ci/reports/junit/component/TEST-*.xml
-                              - step:
-                                  name: Blackbox Test
-                                  identifier: BlackboxTest
-                                  type: Run
-                                  timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" blackbox
-                                    reports:
-                                      type: JUnit
-                                      spec:
-                                        paths:
-                                          - service-ci/reports/junit/blackbox/TEST-*.xml
-                        - stepGroup:
-                            name: Code Quality Test
-                            identifier: CodeQualityTests
-                            when:
-                              stageStatus: All
-                              condition: <+pipeline.variables.testLayout> == "split"
-                            steps:
-                              - step:
-                                  name: Checkstyle
-                                  identifier: Checkstyle
-                                  type: Run
-                                  timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" checkstyle
-                              - step:
-                                  name: PMD
-                                  identifier: Pmd
-                                  type: Run
-                                  timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" pmd
-                              - step:
-                                  name: SpotBugs
-                                  identifier: SpotBugs
-                                  type: Run
-                                  timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" spotbugs
-                              - step:
-                                  name: ArchTest
-                                  identifier: ArchTest
-                                  type: Run
-                                  timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                    condition: <+pipeline.variables.architectureTest> == "true"
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" architecture
-                              - step:
-                                  name: Code Coverage
-                                  identifier: CodeCoverage
-                                  type: Run
-                                  timeout: 35m
-                                  when:
-                                    stageStatus: All
-                                  spec:
-                                    connectorRef: dockerhubconnector
-                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                                    shell: Bash
-                                    command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" coverage
-                        - step:
-                            name: Package service and generate SBOM
-                            identifier: PackageService
-                            type: Run
-                            timeout: 35m
-                            when:
-                              stageStatus: All
-                              condition: <+pipeline.variables.testLayout> == "split"
-                            spec:
-                              connectorRef: dockerhubconnector
-                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                              shell: Bash
-                              command: |
-                                SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" package
-                        - step:
-                            name: Save Gradle dependencies and wrapper cache
-                            identifier: SaveGradleCache
-                            type: Run
-                            timeout: 5m
-                            when:
-                              stageStatus: All
-                            spec:
-                              shell: Bash
-                              envVariables:
-                                SERVICE_REPO: <+pipeline.variables.serviceRepository>
-                                SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
-                              command: |
-                                if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh save; then
-                                  printf 'Gradle cache save failed. Continuing without a cache update.\n' >&2
-                                fi
-                        - stepGroup:
-                            name: Pre-flight Test
-                            identifier: PreflightTests
-                            when:
-                              stageStatus: Success
-                            steps:
-                              - step:
-                                  name: GraalVM pre-flight test
-                                  identifier: NativePreflightTests
-                                  type: Run
-                                  timeout: 45m
                                   when:
                                     stageStatus: Success
-                                    condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.nativeTestPreflight> == "true"
+                                    condition: <+pipeline.variables.testLayout> == "existing"
                                   spec:
                                     connectorRef: dockerhubconnector
-                                    image: ghcr.io/graalvm/native-image-community:25@sha256:649f9d929e30f8d4c7672b32426674817b687f759c61a5ed721afe73524afba2
+                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
                                     shell: Bash
                                     command: |
-                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" native-preflight
+                                      set -euo pipefail
+                                      if [[ -f service-ci/test-dependencies.env ]]; then
+                                        source service-ci/test-dependencies.env
+                                      fi
+                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" build
                                     reports:
                                       type: JUnit
                                       spec:
                                         paths:
-                                          - service-ci/reports/junit/native-preflight/*/TEST-*.xml
+                                          - service-ci/source/**/build/test-results/*/TEST-*.xml
+                              - step:
+                                  name: Unit test
+                                  identifier: UnitTest
+                                  type: Run
+                                  timeout: 35m
+                                  when:
+                                    stageStatus: All
+                                    condition: <+pipeline.variables.testLayout> == "split"
+                                  spec:
+                                    connectorRef: dockerhubconnector
+                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                    shell: Bash
+                                    command: |
+                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" unit
+                                    reports:
+                                      type: JUnit
+                                      spec:
+                                        paths:
+                                          - service-ci/reports/junit/unit/TEST-*.xml
+                              - stepGroup:
+                                  name: Integration Test
+                                  identifier: IntegrationTests
+                                  when:
+                                    stageStatus: All
+                                    condition: <+pipeline.variables.testLayout> == "split"
+                                  steps:
+                                    - step:
+                                        name: Component Test
+                                        identifier: ComponentTest
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" component
+                                          reports:
+                                            type: JUnit
+                                            spec:
+                                              paths:
+                                                - service-ci/reports/junit/component/TEST-*.xml
+                                    - step:
+                                        name: Blackbox Test
+                                        identifier: BlackboxTest
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" blackbox
+                                          reports:
+                                            type: JUnit
+                                            spec:
+                                              paths:
+                                                - service-ci/reports/junit/blackbox/TEST-*.xml
+                              - stepGroup:
+                                  name: Code Quality Test
+                                  identifier: CodeQualityTests
+                                  when:
+                                    stageStatus: All
+                                    condition: <+pipeline.variables.testLayout> == "split"
+                                  steps:
+                                    - step:
+                                        name: Checkstyle
+                                        identifier: Checkstyle
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" checkstyle
+                                    - step:
+                                        name: PMD
+                                        identifier: Pmd
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" pmd
+                                    - step:
+                                        name: SpotBugs
+                                        identifier: SpotBugs
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" spotbugs
+                                    - step:
+                                        name: ArchTest
+                                        identifier: ArchTest
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                          condition: <+pipeline.variables.architectureTest> == "true"
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" architecture
+                                    - step:
+                                        name: Code Coverage
+                                        identifier: CodeCoverage
+                                        type: Run
+                                        timeout: 35m
+                                        when:
+                                          stageStatus: All
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" coverage
+                              - step:
+                                  name: Package service and generate SBOM
+                                  identifier: PackageService
+                                  type: Run
+                                  timeout: 35m
+                                  when:
+                                    stageStatus: All
+                                    condition: <+pipeline.variables.testLayout> == "split"
+                                  spec:
+                                    connectorRef: dockerhubconnector
+                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                    shell: Bash
+                                    command: |
+                                      SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" package
+                              - step:
+                                  name: Save Gradle dependencies and wrapper cache
+                                  identifier: SaveGradleCache
+                                  type: Run
+                                  timeout: 5m
+                                  when:
+                                    stageStatus: All
+                                  spec:
+                                    shell: Bash
+                                    envVariables:
+                                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                                    command: |
+                                      if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh save; then
+                                        printf 'Gradle cache save failed. Continuing without a cache update.\n' >&2
+                                      fi
+                              - stepGroup:
+                                  name: Pre-flight Test
+                                  identifier: PreflightTests
+                                  when:
+                                    stageStatus: Success
+                                  steps:
+                                    - step:
+                                        name: GraalVM pre-flight test
+                                        identifier: NativePreflightTests
+                                        type: Run
+                                        timeout: 45m
+                                        when:
+                                          stageStatus: Success
+                                          condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.nativeTestPreflight> == "true"
+                                        spec:
+                                          connectorRef: dockerhubconnector
+                                          image: ghcr.io/graalvm/native-image-community:25@sha256:649f9d929e30f8d4c7672b32426674817b687f759c61a5ed721afe73524afba2
+                                          shell: Bash
+                                          command: |
+                                            SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" native-preflight
+                                          reports:
+                                            type: JUnit
+                                            spec:
+                                              paths:
+                                                - service-ci/reports/junit/native-preflight/*/TEST-*.xml
+                              - step:
+                                  name: Install pinned Qlty CLI
+                                  identifier: InstallQlty
+                                  type: Run
+                                  timeout: 20m
+                                  spec:
+                                    connectorRef: dockerhubconnector
+                                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                                    shell: Bash
+                                    command: |
+                                      LIBRARY_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/library-ci/scripts/install-qlty.sh
+                              - step:
+                                  name: Run Qlty code checks
+                                  identifier: CheckQlty
+                                  type: Run
+                                  timeout: 20m
+                                  spec:
+                                    connectorRef: dockerhubconnector
+                                    image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
+                                    shell: Bash
+                                    command: |
+                                      set -euo pipefail
+                                      workspace="$PWD/service-ci"
+                                      cd "$workspace/source"
+                                      if [[ ! -f .qlty/qlty.toml ]]; then
+                                          mkdir -p .qlty
+                                          cp "$workspace/tools/x/library-ci/policy/qlty.toml" .qlty/qlty.toml
+                                      fi
+                                      export QLTY_TELEMETRY=off
+                                      qlty="$workspace/tools/qlty"
+                                      {
+                                        for attempt in 1 2 3; do
+                                          install_exit=0
+                                          "$qlty" check --all --no-fix --no-progress --install-only || install_exit=$?
+                                          if (( install_exit == 0 )); then
+                                            break
+                                          fi
+                                          if (( attempt == 3 )); then
+                                            printf 'Qlty tool installation failed after %s attempts.\n' "$attempt" >&2
+                                            exit "$install_exit"
+                                          fi
+                                          printf 'Qlty tool installation failed on attempt %s. Retrying.\n' "$attempt" >&2
+                                          sleep "$((attempt * 5))"
+                                        done
+                                        "$qlty" check --all --no-fix --no-progress --fail-level high
+                                      } 2>&1 | tee "$workspace/reports/qlty.txt"
                         - step:
-                            name: Install pinned Qlty CLI
-                            identifier: InstallQlty
+                            name: Prepare Trivy database
+                            identifier: PrepareTrivy
                             type: Run
                             timeout: 20m
                             spec:
                               connectorRef: dockerhubconnector
-                              image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                              shell: Bash
-                              command: |
-                                LIBRARY_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/library-ci/scripts/install-qlty.sh
-                        - step:
-                            name: Run Qlty code checks
-                            identifier: CheckQlty
-                            type: Run
-                            timeout: 20m
-                            spec:
-                              connectorRef: dockerhubconnector
-                              image: gradle:9.2.0-jdk25@sha256:a15a2cd0303eb40d079f97c8e48c906a8f92b3a71e1a365bb06616afb76ee565
-                              shell: Bash
-                              command: |
-                                set -euo pipefail
-                                workspace="$PWD/service-ci"
-                                cd "$workspace/source"
-                                if [[ ! -f .qlty/qlty.toml ]]; then
-                                    mkdir -p .qlty
-                                    cp "$workspace/tools/x/library-ci/policy/qlty.toml" .qlty/qlty.toml
-                                fi
-                                export QLTY_TELEMETRY=off
-                                qlty="$workspace/tools/qlty"
-                                {
-                                  for attempt in 1 2 3; do
-                                    install_exit=0
-                                    "$qlty" check --all --no-fix --no-progress --install-only || install_exit=$?
-                                    if (( install_exit == 0 )); then
-                                      break
-                                    fi
-                                    if (( attempt == 3 )); then
-                                      printf 'Qlty tool installation failed after %s attempts.\n' "$attempt" >&2
-                                      exit "$install_exit"
-                                    fi
-                                    printf 'Qlty tool installation failed on attempt %s. Retrying.\n' "$attempt" >&2
-                                    sleep "$((attempt * 5))"
-                                  done
-                                  "$qlty" check --all --no-fix --no-progress --fail-level high
-                                } 2>&1 | tee "$workspace/reports/qlty.txt"
-                  - step:
-                      name: Prepare Trivy database
-                      identifier: PrepareTrivy
-                      type: Run
-                      timeout: 20m
-                      spec:
-                        connectorRef: dockerhubconnector
-                        image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
-                        shell: Sh
-                        command: |
-                          set -eu
-                          trivy --version
-                          if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                              --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
-                              echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
-                              trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                  --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
-                          fi
-                  - stepGroup:
-                      name: Scan source with Semgrep
-                      identifier: StaticScan
-                      steps:
-                        - step:
-                            name: Run Semgrep source scan
-                            identifier: ScanSource
-                            type: Run
-                            timeout: 20m
-                            spec:
-                              connectorRef: dockerhubconnector
-                              image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.SEMGREP_IMAGE>
+                              image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
                               shell: Sh
                               command: |
                                 set -eu
-                                workspace="$PWD/service-ci"
-                                report="$workspace/reports/semgrep.json"
-                                cd "$workspace/scan-source"
-                                scan_exit=0
-                                semgrep scan --metrics off --disable-version-check --strict --error \
-                                    --jobs 1 --timeout 60 --timeout-threshold 0 \
-                                    --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$report" . \
-                                    || scan_exit=$?
-                                if [ "$scan_exit" -ne 0 ]; then
-                                  printf 'Semgrep scan failed with exit code %s. Check semgrep.json for scan errors or findings.\n' "$scan_exit" >&2
-                                  exit "$scan_exit"
+                                trivy --version
+                                if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                    --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
+                                    echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
+                                    trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                        --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
                                 fi
+                        - stepGroup:
+                            name: Scan source with Semgrep
+                            identifier: StaticScan
+                            steps:
+                              - step:
+                                  name: Run Semgrep source scan
+                                  identifier: ScanSource
+                                  type: Run
+                                  timeout: 20m
+                                  spec:
+                                    connectorRef: dockerhubconnector
+                                    image: semgrep/semgrep:1.153.0@sha256:e7d6466bffd81a01df6be50dd8ca8a3706f2241c5d9b172624fe89655e683a2e
+                                    shell: Sh
+                                    command: |
+                                      set -eu
+                                      workspace="$PWD/service-ci"
+                                      report="$workspace/reports/semgrep.json"
+                                      cd "$workspace/scan-source"
+                                      scan_exit=0
+                                      semgrep scan --metrics off --disable-version-check --strict --error \
+                                          --jobs 1 --timeout 60 --timeout-threshold 0 \
+                                          --config "$workspace/tools/x/library-ci/policy/semgrep.yaml" --json-output "$report" . \
+                                          || scan_exit=$?
+                                      if [ "$scan_exit" -ne 0 ]; then
+                                        printf 'Semgrep scan failed with exit code %s. Check semgrep.json for scan errors or findings.\n' "$scan_exit" >&2
+                                        exit "$scan_exit"
+                                      fi
               - step:
                   name: Run Trivy dependency scan
                   identifier: ScanDependencies
@@ -545,7 +513,7 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
+                    image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
                     shell: Sh
                     command: |
                       set -eu
@@ -557,7 +525,7 @@ pipeline:
                           --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
                   when:
                     stageStatus: All
-                    condition: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.PrepareTrivy.status> == "SUCCEEDED"
+                    condition: <+execution.steps.BuildAndScan.steps.PrepareTrivy.status> == "SUCCEEDED"
               - step:
                   name: Build distroless JVM image
                   identifier: BuildJvm
@@ -599,7 +567,7 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.TRIVY_IMAGE>
+                    image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
                     shell: Sh
                     command: |
                       set -eu
@@ -617,7 +585,7 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: <+pipeline.stages.VerifyAndPackageService.spec.execution.steps.DetectRunnerArchitecture.output.outputVariables.CYCLONEDX_IMAGE>
+                    image: cyclonedx/cyclonedx-cli:0.33.1@sha256:f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
                     shell: Sh
                     command: |
                       set -eu
