@@ -1,4 +1,5 @@
 #!/usr/bin/env ruby
+require "fileutils"
 require "json"
 require "open3"
 require "pathname"
@@ -7,6 +8,8 @@ require "yaml"
 
 ENV_NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
 SERVICE_NAME = /\A[a-z][a-z0-9-]{0,62}\z/
+$stdout.sync = true
+
 SERVICE_HOST = /\{\{([a-z][a-z0-9-]*)\.host\}\}/
 
 def docker(*arguments)
@@ -81,6 +84,14 @@ def start_service(stage_id, network, name, service)
   docker("run", *arguments, "--", service.fetch("image"), *service.fetch("command", []))
 end
 
+def follow_service_logs(id, path)
+  File.open(path, "w", 0o600) do |log|
+    pid = Process.spawn("docker", "logs", "--follow", "--timestamps", id,
+                        in: File::NULL, out: log, err: log, pgroup: true)
+    Process.detach(pid)
+  end
+end
+
 def wait_for_services(containers, network)
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 120
   pending = containers.dup
@@ -115,6 +126,7 @@ manifest = workspace.join("source", "manifest.yaml")
 exit 0 unless manifest.file?
 
 containers = {}
+log_directory = workspace.join("reports", "test-dependencies")
 begin
   config = mapping(YAML.safe_load(manifest.read) || {}, manifest.to_s)
   unknown = config.keys - %w[services testEnvironment]
@@ -131,9 +143,11 @@ begin
   unless services.empty?
     stage_id = workspace.parent.basename.to_s
     network = stage_network(stage_id)
+    FileUtils.mkdir_p(log_directory)
     services.each do |name, service|
       puts "Starting CI service #{name}."
       containers[name] = start_service(stage_id, network, name, service)
+      follow_service_logs(containers.fetch(name), log_directory.join("#{name}.log"))
     end
     addresses = wait_for_services(containers, network)
   end
@@ -146,6 +160,13 @@ begin
   end
 rescue StandardError, Interrupt => error
   unless containers.empty?
+    containers.each_key do |name|
+      path = log_directory.join("#{name}.log")
+      next unless path.file?
+
+      warn "Last Docker logs for CI service #{name}:"
+      system("tail", "-n", "50", path.to_s, out: $stderr)
+    end
     _output, cleanup_error, status = Open3.capture3("docker", "rm", "--force", "--volumes", *containers.values)
     warn cleanup_error.strip unless status.success?
   end
