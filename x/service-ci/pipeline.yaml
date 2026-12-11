@@ -8,14 +8,11 @@ pipeline:
     ci:
       codebase:
         connectorRef: githubconnector
-        repoName: pipelines
+        repoName: <+pipeline.variables.serviceRepository>
         build:
           type: branch
           spec:
-            branch: main
-        depth: 1
-        cloneDirectory: service-ci/tools
-        persistCredentials: true
+            branch: <+pipeline.variables.serviceBranch>
   variables:
     - name: serviceRepository
       type: String
@@ -77,7 +74,8 @@ pipeline:
             type: String
             value: /tmp
         spec:
-          cloneCodebase: true
+          # CheckoutService selects the remote's Git object format.
+          cloneCodebase: false
           platform:
             os: MacOS
             arch: Arm64
@@ -147,17 +145,34 @@ pipeline:
                     envVariables:
                       SERVICE_REPO: <+pipeline.variables.serviceRepository>
                       SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                      GITHUB_APP_INSTALLATION_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
                     command: |
                       set -euo pipefail
+                      : "${GITHUB_APP_INSTALLATION_TOKEN:?Configure the serviceCheckoutInstallationToken dynamic secret in Harness}"
                       mkdir -p service-ci
-                      # Clone negotiates the remote's object format before fetching.
-                      GIT_TERMINAL_PROMPT=0 git clone --depth=1 --no-tags --branch "$SERVICE_BRANCH" -- \
+                      GIT_TERMINAL_PROMPT=0 git \
+                        -c credential.helper= \
+                        -c 'credential.https://github.com.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_APP_INSTALLATION_TOKEN"; fi; }; f' \
+                        clone --depth=1 --no-tags --branch "$SERVICE_BRANCH" -- \
                         "https://github.com/ATARDENT/${SERVICE_REPO}.git" service-ci/source
                       if ! git -C service-ci/source show-ref --verify --quiet "refs/remotes/origin/$SERVICE_BRANCH"; then
                         printf 'Service branch not found: %s\n' "$SERVICE_BRANCH" >&2
                         exit 1
                       fi
                       git -C service-ci/source rev-parse --show-object-format
+              - step:
+                  name: Checkout protected pipeline tools
+                  identifier: CheckoutTools
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+                    depth: 1
+                    cloneDirectory: service-ci/tools
               - step:
                   name: Record commit and prepare separate scan checkout
                   identifier: Prepare
