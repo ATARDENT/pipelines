@@ -29,7 +29,8 @@ steps = pipeline.fetch("stages").first.fetch("stage").fetch("spec").fetch("execu
 checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
 checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = ENV.fetch("SERVICE_COMMIT")
 
-verify = steps.find { |entry| entry.dig("stepGroup", "identifier") == "Verify" }.fetch("stepGroup")
+build_lanes = steps.find { |entry| entry.key?("parallel") }.fetch("parallel")
+verify = build_lanes.find { |entry| entry.dig("stepGroup", "identifier") == "Verify" }.fetch("stepGroup")
 verification_steps = verify.fetch("steps")
 log_index = verification_steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
 log_template = verification_steps.fetch(log_index).fetch("step")
