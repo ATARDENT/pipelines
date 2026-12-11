@@ -29,8 +29,10 @@ steps = pipeline.fetch("stages").first.fetch("stage").fetch("spec").fetch("execu
 checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
 checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = ENV.fetch("SERVICE_COMMIT")
 
-log_index = steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
-log_template = steps.fetch(log_index).fetch("step")
+verify = steps.find { |entry| entry.dig("stepGroup", "identifier") == "Verify" }.fetch("stepGroup")
+verification_steps = verify.fetch("steps")
+log_index = verification_steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
+log_template = verification_steps.fetch(log_index).fetch("step")
 log_steps = services.keys.map do |name|
   spec = log_template.fetch("spec").merge(
     "command" => "set -eu\nexec tail -n +1 -F -- service-ci/reports/test-dependencies/#{name}.log\n"
@@ -42,9 +44,9 @@ log_steps = services.keys.map do |name|
   ) }
 end
 if log_steps.empty?
-  steps.delete_at(log_index)
+  verification_steps.delete_at(log_index)
 else
-  steps[log_index] = { "stepGroup" => {
+  verification_steps[log_index] = { "stepGroup" => {
     "name" => "Dependency logs",
     "identifier" => "DependencyLogs",
     "steps" => log_steps

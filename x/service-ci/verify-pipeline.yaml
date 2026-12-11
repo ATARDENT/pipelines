@@ -165,32 +165,32 @@ pipeline:
                       if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh restore; then
                         printf 'Gradle cache restore failed. Continuing with a cold Gradle home.\n' >&2
                       fi
-              - step:
-                  name: Start test dependencies from service manifest
-                  identifier: StartTestDependencies
-                  type: Run
-                  timeout: 10m
-                  spec:
-                    shell: Bash
-                    command: |
-                      set -euo pipefail
-                      export PATH="$PATH:$HOME/.rd/bin"
-                      ruby service-ci/tools/x/service-ci/scripts/ci-dependencies.rb "$PWD/service-ci"
-              - step:
-                  name: Follow test dependency logs
-                  identifier: FollowTestDependencyLogs
-                  type: Background
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                    shell: Sh
-                    command: |
-                      set -eu
-                      exec tail -n +1 -F -- service-ci/reports/test-dependencies/*.log
               - stepGroup:
-                  name: Build and scan
-                  identifier: BuildAndScan
+                  name: Verify
+                  identifier: Verify
                   steps:
+                    - step:
+                        name: Start test dependencies from service manifest
+                        identifier: StartTestDependencies
+                        type: Run
+                        timeout: 10m
+                        spec:
+                          shell: Bash
+                          command: |
+                            set -euo pipefail
+                            export PATH="$PATH:$HOME/.rd/bin"
+                            ruby service-ci/tools/x/service-ci/scripts/ci-dependencies.rb "$PWD/service-ci"
+                    - step:
+                        name: Follow test dependency logs
+                        identifier: FollowTestDependencyLogs
+                        type: Background
+                        spec:
+                          connectorRef: dockerhubconnector
+                          image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                          shell: Sh
+                          command: |
+                            set -eu
+                            exec tail -n +1 -F -- service-ci/reports/test-dependencies/*.log
                     - parallel:
                         - stepGroup:
                             name: Build and test service
@@ -506,118 +506,114 @@ pipeline:
                                         printf 'Semgrep scan failed with exit code %s. Check semgrep.json for scan errors or findings.\n' "$scan_exit" >&2
                                         exit "$scan_exit"
                                       fi
-              - step:
-                  name: Run Trivy dependency scan
-                  identifier: ScanDependencies
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
-                    shell: Sh
-                    command: |
-                      set -eu
-                      if [ ! -s service-ci/reports/source-sbom.json ]; then
-                          echo 'The Gradle build did not produce a dependency SBOM for Trivy.' >&2
-                          exit 1
-                      fi
-                      trivy --cache-dir service-ci/trivy-cache sbom --skip-db-update --no-progress --severity HIGH,CRITICAL --exit-code 1 \
-                          --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
-                  when:
-                    stageStatus: All
-                    condition: <+execution.steps.BuildAndScan.steps.PrepareTrivy.status> == "SUCCEEDED"
-              - step:
-                  name: Build distroless JVM image
-                  identifier: BuildJvm
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: docker:27.5.1-dind@sha256:ad9e28ccfdf76cf44248258090e07d8353b9628725d8a716bab176bd71200d7d
-                    shell: Sh
-                    privileged: true
-                    command: |
-                      set -eu
-                      builder=$(mktemp -d /tmp/service-ci-docker.XXXXXX)
-                      export DOCKER_HOST="unix://$builder/docker.sock"
-                      dockerd --host="$DOCKER_HOST" --pidfile="$builder/docker.pid" >"$builder/dockerd.log" 2>&1 &
-                      daemon_pid=$!
-                      trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; rm -rf "$builder"' EXIT
-                      for attempt in $(seq 1 60); do
-                          if docker info >/dev/null 2>&1; then break; fi
-                          if ! kill -0 "$daemon_pid" 2>/dev/null; then break; fi
-                          sleep 2
-                      done
-                      if ! docker info >/dev/null 2>&1; then
-                          cat "$builder/dockerd.log" >&2
-                          exit 1
-                      fi
-                      commit=$(cat service-ci/commit)
-                      docker build --platform linux/amd64 --file service-ci/tools/x/service-ci/Dockerfile.jvm \
-                          --label "org.opencontainers.image.revision=$commit" \
-                          --tag "service-ci:$commit" service-ci/image-context
-                      docker save --output service-ci/service-image.tar "service-ci:$commit"
+                    - step:
+                        name: Run Trivy dependency scan
+                        identifier: ScanDependencies
+                        type: Run
+                        timeout: 20m
+                        spec:
+                          connectorRef: dockerhubconnector
+                          image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                          shell: Sh
+                          command: |
+                            set -eu
+                            if [ ! -s service-ci/reports/source-sbom.json ]; then
+                                echo 'The Gradle build did not produce a dependency SBOM for Trivy.' >&2
+                                exit 1
+                            fi
+                            trivy --cache-dir service-ci/trivy-cache sbom --skip-db-update --no-progress --severity HIGH,CRITICAL --exit-code 1 \
+                                --format json --output service-ci/reports/trivy-dependencies.json service-ci/reports/source-sbom.json
+                        when:
+                          stageStatus: All
+                          condition: <+execution.steps.Verify.steps.PrepareTrivy.status> == "SUCCEEDED"
+              - stepGroup:
+                  name: Containerise
+                  identifier: Containerise
                   when:
                     stageStatus: Success
                     condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
-              - step:
-                  name: Scan JVM image and generate its SBOM
-                  identifier: ContainerScan
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
-                    shell: Sh
-                    command: |
-                      set -eu
-                      trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
-                          --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json
-                      trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
-                          --format cyclonedx --output service-ci/reports/image-sbom.json
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
-              - step:
-                  name: Validate image CycloneDX SBOM
-                  identifier: ValidateSbom
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: cyclonedx/cyclonedx-cli:0.33.1@sha256:f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
-                    shell: Sh
-                    command: |
-                      set -eu
-                      cd service-ci/reports
-                      version=$(grep -o '"specVersion": *"[^"]*"' image-sbom.json | cut -d '"' -f4)
-                      case "$version" in 1.6|1.7) ;; *) exit 1 ;; esac
-                      cyclonedx validate --input-file image-sbom.json --input-version "v1_${version#1.}" --fail-on-errors
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
-              - step:
-                  name: Compare with approved Golden SBOM
-                  identifier: CompareGolden
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                    shell: Bash
-                    envVariables:
-                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
-                    command: |
-                      set -euo pipefail
-                      golden="service-ci/tools/x/service-ci/golden/$SERVICE_REPO/jvm.cdx.json"
-                      if [[ -f "$golden" ]]; then
-                          python3 service-ci/tools/x/service-ci/scripts/golden_sbom.py "$golden" service-ci/reports/image-sbom.json
-                      else
-                          printf '%s\n' 'Golden SBOM pending review. Local candidate only.'
-                      fi
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
+                  steps:
+                    - step:
+                        name: Build distroless JVM image
+                        identifier: BuildJvm
+                        type: Run
+                        timeout: 20m
+                        spec:
+                          connectorRef: dockerhubconnector
+                          image: docker:27.5.1-dind@sha256:ad9e28ccfdf76cf44248258090e07d8353b9628725d8a716bab176bd71200d7d
+                          shell: Sh
+                          privileged: true
+                          command: |
+                            set -eu
+                            builder=$(mktemp -d /tmp/service-ci-docker.XXXXXX)
+                            export DOCKER_HOST="unix://$builder/docker.sock"
+                            dockerd --host="$DOCKER_HOST" --pidfile="$builder/docker.pid" >"$builder/dockerd.log" 2>&1 &
+                            daemon_pid=$!
+                            trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; rm -rf "$builder"' EXIT
+                            for attempt in $(seq 1 60); do
+                                if docker info >/dev/null 2>&1; then break; fi
+                                if ! kill -0 "$daemon_pid" 2>/dev/null; then break; fi
+                                sleep 2
+                            done
+                            if ! docker info >/dev/null 2>&1; then
+                                cat "$builder/dockerd.log" >&2
+                                exit 1
+                            fi
+                            commit=$(cat service-ci/commit)
+                            docker build --platform linux/amd64 --file service-ci/tools/x/service-ci/Dockerfile.jvm \
+                                --label "org.opencontainers.image.revision=$commit" \
+                                --tag "service-ci:$commit" service-ci/image-context
+                            docker save --output service-ci/service-image.tar "service-ci:$commit"
+                    - step:
+                        name: Scan JVM image and generate its SBOM
+                        identifier: ContainerScan
+                        type: Run
+                        timeout: 20m
+                        spec:
+                          connectorRef: dockerhubconnector
+                          image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                          shell: Sh
+                          command: |
+                            set -eu
+                            trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                                --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json
+                            trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                                --format cyclonedx --output service-ci/reports/image-sbom.json
+                    - parallel:
+                        - step:
+                            name: Validate image CycloneDX SBOM
+                            identifier: ValidateSbom
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: cyclonedx/cyclonedx-cli:0.33.1@sha256:f7dcd372af618cb053f5e9a54f1ff1760899a7868e11dd96fabe143269b9cde0
+                              shell: Sh
+                              command: |
+                                set -eu
+                                cd service-ci/reports
+                                version=$(grep -o '"specVersion": *"[^"]*"' image-sbom.json | cut -d '"' -f4)
+                                case "$version" in 1.6|1.7) ;; *) exit 1 ;; esac
+                                cyclonedx validate --input-file image-sbom.json --input-version "v1_${version#1.}" --fail-on-errors
+                        - step:
+                            name: Compare with approved Golden SBOM
+                            identifier: CompareGolden
+                            type: Run
+                            timeout: 20m
+                            spec:
+                              connectorRef: dockerhubconnector
+                              image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                              shell: Bash
+                              envVariables:
+                                SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                              command: |
+                                set -euo pipefail
+                                golden="service-ci/tools/x/service-ci/golden/$SERVICE_REPO/jvm.cdx.json"
+                                if [[ -f "$golden" ]]; then
+                                    python3 service-ci/tools/x/service-ci/scripts/golden_sbom.py "$golden" service-ci/reports/image-sbom.json
+                                else
+                                    printf '%s\n' 'Golden SBOM pending review. Local candidate only.'
+                                fi
               - step:
                   name: Record native build request
                   identifier: NativeRequest
