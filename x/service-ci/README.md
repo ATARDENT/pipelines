@@ -1,6 +1,6 @@
 # Service CI
 
-Service CI checks out one Spring Boot repository and records its exact commit. One Gradle invocation builds and tests the service and generates a CycloneDX SBOM from its runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans that SBOM afterward. Semgrep scans the separate source checkout in parallel. The native queue submission runs in a fresh stage with its own GitHub credential.
+Service CI checks out one Spring Boot repository and records its exact commit. The default test layout continues to run the existing combined Gradle checks and packaging. Services can opt into named Gradle steps for unit tests, component and black-box integration tests, static analysis, and coverage in the same workspace. Packaging generates a CycloneDX SBOM from the service’s runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans the SBOM after packaging. Semgrep scans the separate source checkout in parallel. The native queue submission runs in a fresh stage with its own GitHub credential.
 
 ## Pilot settings
 
@@ -18,9 +18,22 @@ Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Dele
 
 A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
 
-Open **Follow test dependency logs** in the Harness execution to see container logs while tests run. The logs are also written to `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
+Open the named **Dependency logs** background step for each service in the Harness execution to see its container logs while tests run. The logs are also written to `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
 
 Use `testEnvironment` to pass string environment variables to Gradle, including optional native preflight tests. A value such as `jdbc:postgresql://{{postgres.host}}:5432/notifications` receives the address of the named dependency on the stage network. Keep fixture credentials in the manifest and use Harness secrets for credentials that grant access outside the test run.
+
+## Test layout
+
+Set the Harness `testLayout` input to `existing` to keep the current Gradle checks, including the `test` fallback when no dedicated `unitTest` task exists. This is the default for services and existing input sets. Select `split` for the new named steps. The service must supply `unitTest`, `componentTest` and `blackBoxTest` through its Gradle build or the Ardent plugins. Choose `architectureTest=true` only when it also supplies `archTest`.
+
+The split layout has these steps:
+
+- **Unit test** runs the dedicated `unitTest` task.
+- **Integration Test** runs `componentTest` and `blackBoxTest` separately after manifest dependencies are ready.
+- **Code Quality Test** runs Checkstyle, PMD, SpotBugs, optional ArchTest, and JaCoCo coverage. Qlty runs in both layouts. The shared PMD and SpotBugs defaults publish findings without blocking on existing violations. Project-configured analyzer policies take precedence. Checkstyle and Qlty remain blocking. Set `coverageMinimum` to enforce a minimum line coverage ratio.
+- **Pre-flight Test** can run the GraalVM pre-flight test for native builds. Set `nativeTestPreflight=true` to enable it.
+
+Gradle keeps its dependencies and test execution data in the shared workspace. The coverage step reads the three test suites’ JaCoCo data without running the suites again.
 
 ## Gradle cache on the macOS runner
 
