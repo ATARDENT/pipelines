@@ -218,6 +218,12 @@ pipeline:
                       POSTGRES_DB: notifications
                       POSTGRES_USER: notif
                       POSTGRES_PASSWORD: notif_test
+                    shell: Sh
+                    command: |
+                      set -eu
+                      postgres_host=$(hostname -i)
+                      printf '%s\n' "$postgres_host" > service-ci/test-postgres-host
+                      exec docker-entrypoint.sh postgres
               - step:
                   name: Wait for notification test PostgreSQL
                   identifier: WaitForTestPostgres
@@ -231,19 +237,25 @@ pipeline:
                     image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
                     shell: Bash
                     envVariables:
-                      PGHOST: testpostgres
                       PGDATABASE: notifications
                       PGUSER: notif
                       PGPASSWORD: notif_test
                       PGCONNECT_TIMEOUT: "2"
                     command: |
                       set -eu
-                      for attempt in {1..30}; do
-                        if psql -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null 2>&1; then
-                          exit 0
+                      probe_error='The PostgreSQL step did not publish a container address.'
+                      for attempt in {1..20}; do
+                        if [[ -s service-ci/test-postgres-host ]]; then
+                          export PGHOSTADDR=$(cat service-ci/test-postgres-host)
+                          if probe_error=$(timeout -k 1 4 psql -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1' 2>&1); then
+                            printf 'Notification test PostgreSQL is ready.\n'
+                            exit 0
+                          fi
+                          probe_error=${probe_error:-The PostgreSQL query timed out.}
                         fi
                         sleep 2
                       done
+                      printf '%s\n' "$probe_error" >&2
                       printf 'Notification test PostgreSQL did not accept a connection.\n' >&2
                       exit 1
               - parallel:
@@ -267,7 +279,8 @@ pipeline:
                                 SERVICE_REPO: <+pipeline.variables.serviceRepository>
                               command: |
                                 if [[ "$SERVICE_REPO" == ms_trans_event_notif ]]; then
-                                  export NOTIFICATION_DB_URL=jdbc:postgresql://testpostgres:5432/notifications
+                                  postgres_host=$(cat service-ci/test-postgres-host)
+                                  export NOTIFICATION_DB_URL="jdbc:postgresql://$postgres_host:5432/notifications"
                                   export NOTIFICATION_DB_USER=notif
                                   export NOTIFICATION_DB_PASSWORD=notif_test
                                 fi
