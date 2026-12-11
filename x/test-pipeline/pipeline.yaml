@@ -1,5 +1,5 @@
 pipeline:
-  name: Random Test Pipeline
+  name: random-test
   identifier: random_test_pipeline
   projectIdentifier: Project_Shifu
   orgIdentifier: default

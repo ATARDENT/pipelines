@@ -1,5 +1,5 @@
 pipeline:
-  name: Service CI
+  name: service-ci
   identifier: service_ci
   projectIdentifier: Project_Shifu
   orgIdentifier: default
