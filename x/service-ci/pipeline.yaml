@@ -172,7 +172,7 @@ pipeline:
                       artifactBucket: <+pipeline.variables.artifactBucket>
                       artifactRegion: <+pipeline.variables.artifactRegion>
     - stage:
-        name: Service build
+        name: Verify and Package Service
         identifier: RunVerification
         type: Dynamic
         spec:

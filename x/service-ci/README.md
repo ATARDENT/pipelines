@@ -26,7 +26,10 @@ Use `testEnvironment` to pass string environment variables to Gradle, including 
 
 ## Test layout
 
-**Verify** runs the service tests and source scans and produces the verified JAR. **Containerise** runs in the same workspace after Verify succeeds when `buildMode=jvm` and `buildJvmImage=true`. It builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
+**Verify and Package Service** shows **Verify** and **Package** in parallel in the same CI workspace. Verify runs the tests and source scans and produces the verified JAR. Package waits for verification before it runs either path.
+
+- **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. It builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
+- **Native** runs when `buildMode=native`. It records the native build request for the downstream worker.
 
 Set the Harness `testLayout` input to `existing` to keep the current Gradle checks, including the `test` fallback when no dedicated `unitTest` task exists. This is the default for services and existing input sets. Select `split` for the new named steps. The service must supply `unitTest`, `componentTest` and `blackBoxTest` through its Gradle build or the Ardent plugins. Choose `architectureTest=true` only when it also supplies `archTest`.
 
