@@ -1,0 +1,48 @@
+#!/usr/bin/env ruby
+require "base64"
+require "json"
+require "pathname"
+require "yaml"
+
+source = Pathname.new(ARGV.fetch(0)).expand_path
+pipeline = YAML.safe_load(File.read(File.expand_path("../verify-pipeline.yaml", __dir__))).fetch("pipeline")
+manifest = source.join("manifest.yaml")
+config = manifest.file? ? YAML.safe_load(manifest.read) : nil
+abort "CI manifest must be a mapping." unless config.nil? || config.is_a?(Hash)
+services = (config || {}).fetch("services", {})
+abort "CI manifest services must be a mapping." unless services.is_a?(Hash)
+services.each_key do |name|
+  unless name.is_a?(String) && /\A[a-z][a-z0-9-]{0,62}\z/.match?(name)
+    abort "Invalid CI service name: #{name.inspect}."
+  end
+end
+
+pipeline.fetch("variables").each do |variable|
+  value = ENV.fetch(variable.fetch("name"))
+  if value.include?("<" + "+") || value.include?("$" + "{{")
+    abort "Service CI inputs must resolve to literal values."
+  end
+  variable["value"] = value
+end
+
+steps = pipeline.fetch("stages").first.fetch("stage").fetch("spec").fetch("execution").fetch("steps")
+checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
+checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = ENV.fetch("SERVICE_COMMIT")
+
+log_index = steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
+log_template = steps.fetch(log_index).fetch("step")
+log_steps = services.keys.map do |name|
+  spec = log_template.fetch("spec").merge(
+    "command" => "set -eu\nexec tail -n +1 -F -- service-ci/reports/test-dependencies/#{name}.log\n"
+  )
+  { "step" => log_template.merge(
+    "name" => "Follow #{name} logs",
+    "identifier" => "DependencyLog_#{name.tr('-', '_')}",
+    "spec" => spec
+  ) }
+end
+steps[log_index, 1] = log_steps
+
+warn "Generated dependency log steps: #{services.empty? ? 'none' : services.keys.join(', ')}"
+# JSON is valid YAML and keeps the encoded stage source compact.
+puts Base64.strict_encode64(JSON.generate({ "pipeline" => pipeline }))
