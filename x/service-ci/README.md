@@ -1,6 +1,6 @@
 # Service CI
 
-Service CI checks out one Spring Boot repository and records its exact commit. The default test layout continues to run the existing combined Gradle checks and packaging. Services can opt into named Gradle steps for unit tests, component and black-box integration tests, static analysis, and coverage in the same workspace. Packaging generates a CycloneDX SBOM from the service’s runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans the SBOM after packaging. Semgrep scans the separate source checkout in parallel. The native queue submission runs in a fresh stage with its own GitHub credential.
+Service CI checks out one Spring Boot repository and records its exact commit. The default test layout continues to run the existing combined Gradle checks and packaging. Services can opt into named Gradle steps for unit tests, component and black-box integration tests, static analysis, and coverage in the same workspace. Packaging generates a CycloneDX SBOM from the service’s runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans the SBOM after packaging. Semgrep scans the separate source checkout in parallel. Native queue submission runs in **Package → Native** with its own GitHub credential.
 
 ## Pilot settings
 
@@ -26,10 +26,10 @@ Use `testEnvironment` to pass string environment variables to Gradle, including 
 
 ## Test layout
 
-**Verify and Package Service** shows **Verify** and **Package** in parallel in the same CI workspace. Verify runs the tests and source scans and produces the verified JAR. Package waits for verification before it runs either path.
+**Verify and Package Service** shows **Verify** and **Package** in parallel in the same CI workspace. Verify runs the tests and source scans. Package uses the same checked-out commit and runs alongside Verify. Artifact uploads wait for both groups to complete successfully.
 
-- **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. It builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
-- **Native** runs when `buildMode=native`. It records the native build request for the downstream worker.
+- **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. Shared setup prepares the JAR and Trivy database before Verify and Package begin. JVM builds and scans the image using a separate image context, then validates the image SBOM and compares it with the approved baseline in parallel.
+- **Native** runs when `buildMode=native`. It records the native build request for the downstream worker and submits it for main when `submitNative=true`.
 
 Set the Harness `testLayout` input to `existing` to keep the current Gradle checks, including the `test` fallback when no dedicated `unitTest` task exists. This is the default for services and existing input sets. Select `split` for the new named steps. The service must supply `unitTest`, `componentTest` and `blackBoxTest` through its Gradle build or the Ardent plugins. Choose `architectureTest=true` only when it also supplies `archTest`.
 
@@ -58,7 +58,7 @@ A future Ardent native plugin can expose a Gradle lifecycle task named preBuildN
 
 ## Native worker
 
-Use a protected GitHub queue repository containing queues/native.json initialized to an empty object. Set the Harness queue repository and branch and provide the serviceNativeQueueToken secret with Contents write permission. With buildMode=native and submitNative=true, a successful main run adds an immutable repo-and-commit request. The native worker design assumes protected main only, linux/amd64, and a reviewed allowlist of repositories.
+Use a protected GitHub queue repository containing queues/native.json initialized to an empty object. Set the Harness queue repository and branch and provide the serviceNativeQueueToken secret with Contents write permission. With buildMode=native and submitNative=true, the Native group adds an immutable repo-and-commit request for main while verification runs. The native worker design assumes protected main only, linux/amd64, and a reviewed allowlist of repositories.
 
 Set up a GitHub Actions dispatcher in the queue repository with a schedule such as 17 * * * * and a manual trigger. Schedules run on the default branch and may be delayed. Configure one active dispatcher and provision a machine only when eligible work is pending. Store worker state separately from requests. Record the claim, worker server ID, timeout, result, order and artifact digest. Retry infrastructure failures with a bounded attempt count. Retain failed test results for review.
 

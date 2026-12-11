@@ -63,6 +63,10 @@ case "$command" in
     package)
         tasks=(serviceCiPackage)
         ;;
+    jar)
+        split_checks=false
+        tasks=(serviceCiJar)
+        ;;
     *)
         printf 'Unknown Service CI operation: %s\n' "$command" >&2
         exit 2

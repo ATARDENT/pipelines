@@ -157,7 +157,6 @@ pipeline:
                       VERIFICATION_PIPELINE=$(ruby service-ci/tools/x/service-ci/scripts/render-verification.rb service-ci/source)
                       export VERIFICATION_PIPELINE
                     outputVariables:
-                      - name: SERVICE_COMMIT
                       - name: VERIFICATION_PIPELINE
                     envVariables:
                       serviceRepository: <+pipeline.variables.serviceRepository>
@@ -171,71 +170,15 @@ pipeline:
                       artifactConnector: <+pipeline.variables.artifactConnector>
                       artifactBucket: <+pipeline.variables.artifactBucket>
                       artifactRegion: <+pipeline.variables.artifactRegion>
+                      submitNative: <+pipeline.variables.submitNative>
+                      nativeQueueRepository: <+pipeline.variables.nativeQueueRepository>
+                      nativeQueueBranch: <+pipeline.variables.nativeQueueBranch>
     - stage:
         name: Verify and Package Service
         identifier: RunVerification
         type: Dynamic
         spec:
           source: <+pipeline.stages.DiscoverDependencies.spec.execution.steps.GenerateVerification.output.outputVariables.VERIFICATION_PIPELINE>
-    - stage:
-        name: Submit native build
-        identifier: QueueNativeBuild
-        type: CI
-        when:
-          pipelineStatus: Success
-          condition: <+pipeline.variables.buildMode> == "native" && <+pipeline.variables.submitNative> == "true" && <+pipeline.variables.serviceBranch> == "main"
-        delegateSelectors:
-          - macos-arm64
-        variables:
-          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
-            type: String
-            value: "true"
-          - name: HARNESS_WORKDIR
-            type: String
-            value: /tmp
-        spec:
-          cloneCodebase: false
-          platform:
-            os: MacOS
-            arch: Arm64
-          runtime:
-            type: Docker
-            spec: {}
-          execution:
-            steps:
-              - step:
-                  name: Checkout protected queue client
-                  identifier: CheckoutQueueClient
-                  type: GitClone
-                  spec:
-                    connectorRef: githubconnector
-                    repoName: pipelines
-                    build:
-                      type: branch
-                      spec:
-                        branch: main
-                    depth: 1
-                    cloneDirectory: service-ci-queue/pipelines
-              - step:
-                  name: Submit approved main commit to GitHub queue
-                  identifier: SubmitNative
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                    shell: Bash
-                    envVariables:
-                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
-                      SERVICE_COMMIT: <+pipeline.stages.DiscoverDependencies.spec.execution.steps.GenerateVerification.output.outputVariables.SERVICE_COMMIT>
-                      GITHUB_TOKEN: <+secrets.getValue("serviceNativeQueueToken")>
-                      GITHUB_INDEX_REPO: <+pipeline.variables.nativeQueueRepository>
-                      GITHUB_INDEX_BRANCH: <+pipeline.variables.nativeQueueBranch>
-                    command: |
-                      set -euo pipefail
-                      [[ "$SERVICE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-                      python3 service-ci-queue/pipelines/x/library-ci/scripts/append_index.py --file queues/native.json --type service \
-                          --repo "ATARDENT/$SERVICE_REPO" --commit "$SERVICE_COMMIT"
     - stage:
         name: Index registration pending
         identifier: IndexRegistration
