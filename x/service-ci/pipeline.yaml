@@ -126,16 +126,30 @@ pipeline:
               - step:
                   name: Checkout service branch
                   identifier: CheckoutService
-                  type: GitClone
+                  type: Run
+                  timeout: 10m
                   spec:
-                    connectorRef: githubconnector
-                    repoName: <+pipeline.variables.serviceRepository>
-                    build:
-                      type: branch
-                      spec:
-                        branch: <+pipeline.variables.serviceBranch>
-                    depth: 1
-                    cloneDirectory: service-ci/source
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
+                      SERVICE_CHECKOUT_TOKEN: <+secrets.getValue("serviceCheckoutToken")>
+                    command: |
+                      set -euo pipefail
+                      mkdir -p service-ci
+                      # Clone negotiates the remote's object format before fetching.
+                      GIT_TERMINAL_PROMPT=0 git \
+                        -c credential.helper= \
+                        -c 'credential.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$SERVICE_CHECKOUT_TOKEN"; fi; }; f' \
+                        clone --depth=1 --no-tags --branch "$SERVICE_BRANCH" -- \
+                        "https://github.com/ATARDENT/${SERVICE_REPO}.git" service-ci/source
+                      if ! git -C service-ci/source show-ref --verify --quiet "refs/remotes/origin/$SERVICE_BRANCH"; then
+                        printf 'Service branch not found: %s\n' "$SERVICE_BRANCH" >&2
+                        exit 1
+                      fi
+                      git -C service-ci/source rev-parse --show-object-format
               - step:
                   name: Checkout protected pipeline tools
                   identifier: CheckoutTools
