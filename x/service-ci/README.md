@@ -14,6 +14,12 @@ Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Dele
 - Set buildJvmImage=true on the Mac runner when its container engine permits privileged Docker-in-Docker. The isolated builder uses a private Unix socket and creates a Java 25 Distroless nonroot image for `linux/amd64` deployment. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
 - Use a protected, reviewed branch for Golden SBOM baselines, one per service, runtime and platform. Approve changes to component identities and versions after review. Use separate runtime dependency and image inventories in the native path. An image scan of a stripped native executable cannot observe all dependencies that were linked into it.
 
+## Test dependencies
+
+A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
+
+Use `testEnvironment` to pass string environment variables to Gradle, including optional native preflight tests. A value such as `jdbc:postgresql://{{postgres.host}}:5432/notifications` receives the address of the named dependency on the stage network. Keep fixture credentials in the manifest and use Harness secrets for credentials that grant access outside the test run.
+
 ## Gradle cache on the macOS runner
 
 The Gradle build restores and saves a local snapshot under `~/Library/Caches/harness/service-ci/gradle-v1` on the Delegate. A snapshot contains the Gradle module cache and wrapper distributions for one service repository, branch and runner architecture. The first run on a Delegate populates its cache. Later runs on the same Delegate copy the snapshot into their own workspace before Gradle starts. Each run writes a separate Gradle home.

@@ -209,59 +209,16 @@ pipeline:
                         printf 'Gradle cache restore failed. Continuing with a cold Gradle home.\n' >&2
                       fi
               - step:
-                  name: Start notification test PostgreSQL
-                  identifier: testpostgres
-                  type: Background
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.serviceRepository> == "ms_trans_event_notif"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
-                    envVariables:
-                      POSTGRES_DB: notifications
-                      POSTGRES_USER: notif
-                      POSTGRES_PASSWORD: notif_test
-                    shell: Sh
-                    command: |
-                      set -eu
-                      postgres_host=$(hostname -i)
-                      printf '%s\n' "$postgres_host" > service-ci/test-postgres-host
-                      exec docker-entrypoint.sh postgres
-              - step:
-                  name: Wait for notification test PostgreSQL
-                  identifier: WaitForTestPostgres
+                  name: Start test dependencies from service manifest
+                  identifier: StartTestDependencies
                   type: Run
-                  timeout: 3m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.serviceRepository> == "ms_trans_event_notif"
+                  timeout: 10m
                   spec:
-                    connectorRef: dockerhubconnector
-                    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
                     shell: Bash
-                    envVariables:
-                      PGDATABASE: notifications
-                      PGUSER: notif
-                      PGPASSWORD: notif_test
-                      PGCONNECT_TIMEOUT: "2"
                     command: |
-                      set -eu
-                      probe_error='The PostgreSQL step did not publish a container address.'
-                      for attempt in {1..20}; do
-                        if [[ -s service-ci/test-postgres-host ]]; then
-                          export PGHOSTADDR=$(cat service-ci/test-postgres-host)
-                          if probe_error=$(timeout -k 1 4 psql -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1' 2>&1); then
-                            printf 'Notification test PostgreSQL is ready.\n'
-                            exit 0
-                          fi
-                          probe_error=${probe_error:-The PostgreSQL query timed out.}
-                        fi
-                        sleep 2
-                      done
-                      printf '%s\n' "$probe_error" >&2
-                      printf 'Notification test PostgreSQL did not accept a connection.\n' >&2
-                      exit 1
+                      set -euo pipefail
+                      export PATH="$PATH:$HOME/.rd/bin"
+                      ruby service-ci/tools/x/service-ci/scripts/ci-dependencies.rb "$PWD/service-ci"
               - parallel:
                   - stepGroup:
                       name: Build and test service
@@ -280,13 +237,10 @@ pipeline:
                                 SERVICE_ARCHITECTURE: <+pipeline.variables.architectureTest>
                                 SERVICE_AOT: <+pipeline.variables.nativeAotPreflight>
                                 SERVICE_COVERAGE_MINIMUM: <+pipeline.variables.coverageMinimum>
-                                SERVICE_REPO: <+pipeline.variables.serviceRepository>
                               command: |
-                                if [[ "$SERVICE_REPO" == ms_trans_event_notif ]]; then
-                                  postgres_host=$(cat service-ci/test-postgres-host)
-                                  export NOTIFICATION_DB_URL="jdbc:postgresql://$postgres_host:5432/notifications"
-                                  export NOTIFICATION_DB_USER=notif
-                                  export NOTIFICATION_DB_PASSWORD=notif_test
+                                set -euo pipefail
+                                if [[ -f service-ci/test-dependencies.env ]]; then
+                                  source service-ci/test-dependencies.env
                                 fi
                                 SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" build
                               reports:
@@ -320,6 +274,10 @@ pipeline:
                               image: ghcr.io/graalvm/native-image-community:25@sha256:649f9d929e30f8d4c7672b32426674817b687f759c61a5ed721afe73524afba2
                               shell: Bash
                               command: |
+                                set -euo pipefail
+                                if [[ -f service-ci/test-dependencies.env ]]; then
+                                  source service-ci/test-dependencies.env
+                                fi
                                 SERVICE_CI_WORKSPACE="$PWD/service-ci" bash "service-ci/tools/x/service-ci/scripts/verify.sh" native-preflight
                               reports:
                                 type: JUnit
