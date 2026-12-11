@@ -20,11 +20,13 @@ Project X uses the Harness Dynamic Stage feature (`PIPE_DYNAMIC_STAGE_EXECUTION`
 
 A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
 
-The discovery stage reads the selected service commit and generates the verification stage with one **Follow postgres logs**, for example background step per dependency. Open each step under **Dependency logs** in the Harness execution to see that service’s output while tests run. If the service branch moves before verification checks it out, rerun Service CI. Each service also has its own log file under `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
+The discovery stage reads the selected service commit and generates the verification stage with one **Follow postgres logs**, for example background step per dependency. Open each step under **Verify → Dependency logs** in the Harness execution to see that service’s output while tests run. If the service branch moves before verification checks it out, rerun Service CI. Each service also has its own log file under `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
 
 Use `testEnvironment` to pass string environment variables to Gradle, including optional native preflight tests. A value such as `jdbc:postgresql://{{postgres.host}}:5432/notifications` receives the address of the named dependency on the stage network. Keep fixture credentials in the manifest and use Harness secrets for credentials that grant access outside the test run.
 
 ## Test layout
+
+**Verify** runs the service tests and source scans and produces the verified JAR. **Containerise** runs in the same workspace after Verify succeeds when `buildMode=jvm` and `buildJvmImage=true`. It builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
 
 Set the Harness `testLayout` input to `existing` to keep the current Gradle checks, including the `test` fallback when no dedicated `unitTest` task exists. This is the default for services and existing input sets. Select `split` for the new named steps. The service must supply `unitTest`, `componentTest` and `blackBoxTest` through its Gradle build or the Ardent plugins. Choose `architectureTest=true` only when it also supplies `archTest`.
 
