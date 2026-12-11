@@ -41,7 +41,15 @@ log_steps = services.keys.map do |name|
     "spec" => spec
   ) }
 end
-steps[log_index, 1] = log_steps
+if log_steps.empty?
+  steps.delete_at(log_index)
+else
+  steps[log_index] = { "stepGroup" => {
+    "name" => "Dependency logs",
+    "identifier" => "DependencyLogs",
+    "steps" => log_steps
+  } }
+end
 
 warn "Generated dependency log steps: #{services.empty? ? 'none' : services.keys.join(', ')}"
 # JSON is valid YAML and keeps the encoded stage source compact.
