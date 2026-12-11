@@ -16,7 +16,10 @@ case "$1" in
             "-DserviceCiArchitecture=${SERVICE_ARCHITECTURE:-false}" \
             "-DserviceCiAot=${SERVICE_AOT:-false}" \
             "-DserviceCiCoverageMinimum=${SERVICE_COVERAGE_MINIMUM:-report}" \
-            serviceCiCheck serviceCiJar || result=$?
+            cyclonedxDirectBom serviceCiCheck serviceCiJar || result=$?
+        if [[ -s build/reports/cyclonedx-direct/bom.json ]]; then
+            cp build/reports/cyclonedx-direct/bom.json "$workspace/reports/source-sbom.json"
+        fi
         for report in reports/checkstyle reports/jacoco test-results; do
             if [[ -d "build/$report" ]]; then
                 mkdir -p "$workspace/reports/java/$(dirname "$report")"
@@ -24,12 +27,6 @@ case "$1" in
             fi
         done
         exit "$result"
-        ;;
-    inventory)
-        cd "$workspace/scan-source"
-        export GRADLE_USER_HOME="${SERVICE_SCAN_GRADLE_HOME:-$workspace/gradle-scan}"
-        bash ./gradlew "${common[@]}" -DserviceCiInventory=true cyclonedxDirectBom
-        cp build/reports/cyclonedx-direct/bom.json "$workspace/reports/source-sbom.json"
         ;;
     native-preflight)
         cd "$workspace/source"
