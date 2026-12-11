@@ -223,28 +223,16 @@ pipeline:
                       export PATH="$PATH:$HOME/.rd/bin"
                       ruby service-ci/tools/x/service-ci/scripts/ci-dependencies.rb "$PWD/service-ci"
                       export HAS_CI_DEPENDENCIES=false
-                      export CI_DEPENDENCY_NAMES=none
                       logs=(service-ci/reports/test-dependencies/*.log)
                       if [[ -f "${logs[0]}" ]]; then
-                        names=()
-                        for log in "${logs[@]}"; do
-                          name=${log##*/}
-                          names+=("${name%.log}")
-                        done
-                        CI_DEPENDENCY_NAMES=$(IFS=,; printf '%s' "${names[*]}")
-                        HAS_CI_DEPENDENCIES=true
+                        export HAS_CI_DEPENDENCIES=true
                       fi
                     outputVariables:
                       - name: HAS_CI_DEPENDENCIES
-                      - name: CI_DEPENDENCY_NAMES
               - step:
-                  name: Dependency logs
+                  name: Follow test dependency logs
                   identifier: FollowTestDependencyLogs
                   type: Background
-                  strategy:
-                    repeat:
-                      items: <+execution.steps.StartTestDependencies.output.outputVariables.CI_DEPENDENCY_NAMES.split(',')>
-                      nodeName: <+repeat.item>
                   when:
                     stageStatus: Success
                     condition: <+execution.steps.StartTestDependencies.output.outputVariables.HAS_CI_DEPENDENCIES> == "true"
@@ -254,9 +242,7 @@ pipeline:
                     shell: Sh
                     command: |
                       set -eu
-                      exec tail -n +1 -F -- "service-ci/reports/test-dependencies/$CI_DEPENDENCY_NAME.log"
-                    envVariables:
-                      CI_DEPENDENCY_NAME: <+repeat.item>
+                      exec tail -n +1 -F -- service-ci/reports/test-dependencies/*.log
               - parallel:
                   - stepGroup:
                       name: Build and test service

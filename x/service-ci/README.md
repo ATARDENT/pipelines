@@ -18,7 +18,7 @@ Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Dele
 
 A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
 
-Open the named **Dependency logs** background step for each service in the Harness execution to see its container logs while tests run. The logs are also written to `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
+Open **Follow test dependency logs** in the Harness execution to see container logs while tests run. The background step follows all manifest dependencies and labels the output by log file when multiple services are running. Each service also has its own log file under `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
 
 Use `testEnvironment` to pass string environment variables to Gradle, including optional native preflight tests. A value such as `jdbc:postgresql://{{postgres.host}}:5432/notifications` receives the address of the named dependency on the stage network. Keep fixture credentials in the manifest and use Harness secrets for credentials that grant access outside the test run.
 
