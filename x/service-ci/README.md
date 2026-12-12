@@ -1,17 +1,54 @@
 # Service CI
 
-Service CI checks out one Spring Boot repository and records its exact commit. Build and test run in parallel with Trivy SCA and Semgrep SAST. The two groups have separate worktrees and Gradle caches within the same Harness stage. The native queue submission runs in a fresh stage with its own GitHub credential.
+Service CI checks out one Spring Boot repository and records its exact commit. The default test layout continues to run the existing combined Gradle checks and packaging. Services can opt into named Gradle steps for unit tests, component and black-box integration tests, static analysis, and coverage in the same workspace. Packaging generates a CycloneDX SBOM from the service’s runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans the SBOM after packaging. Semgrep scans the separate source checkout in parallel. Native queue submission runs in **Package → Native** with its own GitHub credential.
 
 ## Pilot settings
 
 Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Delegate 3.x selected by `macos-arm64`. Run the delegate and its Linux container engine before starting Service CI. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
 
-- Give `githubconnector` Contents read access to both `ATARDENT/pipelines` and the service repositories this pipeline checks out. Harness clones `pipelines/main` into `service-ci/tools` as the build stage's default codebase and makes the connector credentials available to `CheckoutService`. Git selects the service repository's SHA-1 or SHA-256 object format during checkout.
+- The service repository and branch are the CI codebase. Automatic checkout is disabled because `CheckoutService` uses `git clone` to select the remote's SHA-1 or SHA-256 format. `CheckoutTools` uses `githubconnector` to check out `ATARDENT/pipelines` on `main` into `service-ci/tools`.
+- In the Harness project, create a dynamic text secret with identifier `serviceCheckoutInstallationToken` using a Custom Secrets Manager configured with the existing GitHub App and installation. Set the manager's `github_app_private_key` input to `<+secrets.getValue("GITHUB_APP_PRIVATE_KEY")>` for a project-level key, or qualify the reference with `org.` or `account.` for an inherited key. Have the manager return a fresh installation token with Contents read access to the service repositories. The checkout step receives only the short-lived token. See [Harness's GitHub App token setup](https://harness-developer.netlify.app/docs/continuous-integration/ci-articles-faqs/articles/github-app-pat-dispenser/).
 - Supply serviceRepository as a repository name under ATARDENT and serviceBranch as a short branch name. The service uses the Gradle wrapper and exposes a root Spring Boot bootJar. Service CI uses the Ardent unitTest task when available and otherwise uses test. The componentTest and blackBoxTest tasks must produce separate JUnit results.
 - Set architectureTest to enable archTest and coverageMinimum to a line coverage fraction to make coverage a gate. The default "report" generates coverage without a minimum. Native AOT preflight runs processAot and processTestAot when enabled. Set nativeTestPreflight=true to run the optional native preflight gate before queuing. The worker runs native tests again and tests the built native container.
 - Keep buildJvmImage and submitNative false for the first checks-only runs. This gives a pilot with no registry, queue, or Hetzner side effects. SCA, SAST and Qlty are blocking. The pilot service still needs its own startup smoke test and fixtures.
 - Set buildJvmImage=true on the Mac runner when its container engine permits privileged Docker-in-Docker. The isolated builder uses a private Unix socket and creates a Java 25 Distroless nonroot image for `linux/amd64` deployment. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
 - Use a protected, reviewed branch for Golden SBOM baselines, one per service, runtime and platform. Approve changes to component identities and versions after review. Use separate runtime dependency and image inventories in the native path. An image scan of a stripped native executable cannot observe all dependencies that were linked into it.
+
+## Test dependencies
+
+Project X uses the Harness Dynamic Stage feature (`PIPE_DYNAMIC_STAGE_EXECUTION`). Discovery loads the verification pipeline and renderer from the protected `pipelines/main` tools checkout. The verification stage uses its own stage network and starts services there.
+
+A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
+
+The discovery stage reads the selected service commit and generates the verification stage with one **Follow postgres logs**, for example background step per dependency. Open each step under **Verify → Dependency logs** in the Harness execution to see that service’s output while tests run. If the service branch moves before verification checks it out, rerun Service CI. Each service also has its own log file under `service-ci/reports/test-dependencies`. If startup fails, **Start test dependencies from service manifest** prints the last lines collected for each service.
+
+Use `testEnvironment` to pass string environment variables to Gradle, including optional native preflight tests. A value such as `jdbc:postgresql://{{postgres.host}}:5432/notifications` receives the address of the named dependency on the stage network. Keep fixture credentials in the manifest and use Harness secrets for credentials that grant access outside the test run.
+
+## Test layout
+
+**Verify and Package Service** contains three sibling CI stages. **Build Workspace** validates and prints the service revision selected at discovery. **Verify** and **Package** then run in parallel, checking out that same revision in their own workspaces. Verify runs the tests and source scans.
+
+- **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. It prepares its JAR and Trivy database, builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
+- **Native** runs when `buildMode=native`. It records the native build request for the downstream worker and submits it for main when `submitNative=true`.
+
+With `uploadArtifacts=true`, Verify uploads the reports and service JAR as `service-ci-<run>.tar.gz`. Package uploads its own artifacts as `service-ci-<run>-package.tar.gz`. Each stage uploads after its own work succeeds.
+
+Set the Harness `testLayout` input to `existing` to keep the current Gradle checks, including the `test` fallback when no dedicated `unitTest` task exists. This is the default for services and existing input sets. Select `split` for the new named steps. The service must supply `unitTest`, `componentTest` and `blackBoxTest` through its Gradle build or the Ardent plugins. Choose `architectureTest=true` only when it also supplies `archTest`.
+
+The split layout has these steps:
+
+- **Unit test** runs the dedicated `unitTest` task.
+- **Integration Test** runs `componentTest` and `blackBoxTest` separately after manifest dependencies are ready.
+- **Code Quality Test** runs Checkstyle, PMD, SpotBugs, optional ArchTest, and JaCoCo coverage. Qlty runs in both layouts. The shared PMD and SpotBugs defaults publish findings without blocking on existing violations. Project-configured analyzer policies take precedence. Checkstyle and Qlty remain blocking. Set `coverageMinimum` to enforce a minimum line coverage ratio.
+- **Pre-flight Test** can run the GraalVM pre-flight test for native builds. Set `nativeTestPreflight=true` to enable it.
+
+Gradle keeps its dependencies and test execution data in the shared workspace. The coverage step reads the three test suites’ JaCoCo data without running the suites again.
+
+## Gradle cache on the macOS runner
+
+The Gradle build restores and saves a local snapshot under `~/Library/Caches/harness/service-ci/gradle-v1` on the Delegate. A snapshot contains the Gradle module cache and wrapper distributions for one service repository, branch and runner architecture. The first run on a Delegate populates its cache. Later runs on the same Delegate copy the snapshot into their own workspace before Gradle starts. Each run writes a separate Gradle home.
+
+Look for **Restored Gradle dependencies and wrapper cache** in the restore step to confirm a cache hit. Gradle still downloads missing dependencies and refreshes changing dependencies on its normal schedule. A missing or unreadable snapshot allows the build to run with an empty cache.
 
 ## Ardent service conventions
 
@@ -23,7 +60,7 @@ A future Ardent native plugin can expose a Gradle lifecycle task named preBuildN
 
 ## Native worker
 
-Use a protected GitHub queue repository containing queues/native.json initialized to an empty object. Set the Harness queue repository and branch and provide the serviceNativeQueueToken secret with Contents write permission. With buildMode=native and submitNative=true, a successful main run adds an immutable repo-and-commit request. The native worker design assumes protected main only, linux/amd64, and a reviewed allowlist of repositories.
+Use a protected GitHub queue repository containing queues/native.json initialized to an empty object. Set the Harness queue repository and branch and provide the serviceNativeQueueToken secret with Contents write permission. With buildMode=native and submitNative=true, the Native group adds an immutable repo-and-commit request for main while verification runs. The native worker design assumes protected main only, linux/amd64, and a reviewed allowlist of repositories.
 
 Set up a GitHub Actions dispatcher in the queue repository with a schedule such as 17 * * * * and a manual trigger. Schedules run on the default branch and may be delayed. Configure one active dispatcher and provision a machine only when eligible work is pending. Store worker state separately from requests. Record the claim, worker server ID, timeout, result, order and artifact digest. Retry infrastructure failures with a bounded attempt count. Retain failed test results for review.
 
