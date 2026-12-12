@@ -2,6 +2,8 @@
 
 Service CI checks out one Spring Boot repository and records its exact commit. The default test layout continues to run the existing combined Gradle checks and packaging. Services can opt into named Gradle steps for unit tests, component and black-box integration tests, static analysis, and coverage in the same workspace. Packaging generates a CycloneDX SBOM from the service’s runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans the SBOM after packaging. Semgrep scans the separate source checkout in parallel. Native queue submission runs in **Package → Native** with its own GitHub credential.
 
+Verify finishes before Package starts, so their Gradle builds do not compete for the same Delegate. Package runs for enabled build modes even if Verify fails; Verify remains failed and keeps the overall pipeline result failed.
+
 ## Pilot settings
 
 Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Delegate 3.x selected by `macos-arm64`. Run the delegate and its Linux container engine before starting Service CI. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
