@@ -99,6 +99,25 @@ pipeline:
                       [[ -n "$SERVICE_BRANCH" && "$SERVICE_BRANCH" != refs/* && "$SERVICE_BRANCH" != -* ]]
                       git check-ref-format "refs/heads/$SERVICE_BRANCH"
                       printf 'Preparing %s at %s (%s)\n' "$SERVICE_REPO" "$SERVICE_COMMIT" "$SERVICE_BRANCH"
+              - step:
+                  name: Resolve service checkout token
+                  identifier: ResolveCheckoutToken
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      GITHUB_APP_INSTALLATION_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
+                    command: |
+                      set -euo pipefail
+                      : "${GITHUB_APP_INSTALLATION_TOKEN:?Configure the serviceCheckoutInstallationToken dynamic secret in Harness}"
+                      export GITHUB_APP_INSTALLATION_TOKEN
+                    outputVariables:
+                      - name: GITHUB_APP_INSTALLATION_TOKEN
+                        type: Secret
+                        value: GITHUB_APP_INSTALLATION_TOKEN
     - parallel:
         - stage:
             name: Verify
@@ -136,10 +155,10 @@ pipeline:
                         envVariables:
                           SERVICE_REPO: <+pipeline.variables.serviceRepository>
                           SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
-                          GITHUB_APP_INSTALLATION_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
+                          GITHUB_APP_INSTALLATION_TOKEN: <+pipeline.stages.BuildWorkspace.spec.execution.steps.ResolveCheckoutToken.output.outputVariables.GITHUB_APP_INSTALLATION_TOKEN>
                         command: |
                           set -euo pipefail
-                          : "${GITHUB_APP_INSTALLATION_TOKEN:?Configure the serviceCheckoutInstallationToken dynamic secret in Harness}"
+                          : "${GITHUB_APP_INSTALLATION_TOKEN:?Build Workspace did not provide the service checkout token}"
                           mkdir -p service-ci
                           GIT_TERMINAL_PROMPT=0 git \
                             -c credential.helper= \

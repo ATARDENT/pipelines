@@ -28,6 +28,8 @@ Use `testEnvironment` to pass string environment variables to Gradle, including 
 
 **Verify and Package Service** contains three sibling CI stages. **Build Workspace** validates and prints the service revision selected at discovery. **Verify** and **Package** then run in parallel, checking out that same revision in their own workspaces. Verify runs the tests and source scans.
 
+Build Workspace resolves one GitHub App installation token for the Verify and Package checkout steps and passes it as a Harness CI `Secret` output. Enable `CI_ENABLE_OUTPUT_SECRETS` in the Harness account before running this pipeline. Discovery resolves its own token earlier to read the service manifest and select the revision.
+
 - **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. It prepares its JAR and Trivy database, builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
 - **Native** runs when `buildMode=native`. It records the native build request for the downstream worker and submits it for main when `submitNative=true`.
 
