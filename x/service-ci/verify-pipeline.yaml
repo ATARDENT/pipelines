@@ -229,6 +229,18 @@ pipeline:
                           if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/gradle-cache.sh restore; then
                             printf 'Gradle cache restore failed. Continuing with a cold Gradle home.\n' >&2
                           fi
+                  - &restoreTrivyCache
+                    step:
+                      name: Restore Trivy databases from Delegate cache
+                      identifier: RestoreTrivyCache
+                      type: Run
+                      timeout: 5m
+                      spec:
+                        shell: Bash
+                        envVariables:
+                          TRIVY_CACHE_MODE: restore
+                          TRIVY_CACHE_DATABASES: db
+                        command: ""
                   - &prepareTrivy
                     step:
                       name: Prepare Trivy vulnerability database
@@ -248,6 +260,19 @@ pipeline:
                               trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
                                   --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
                           fi
+                  - step:
+                      name: Save Trivy vulnerability database to Delegate cache
+                      identifier: SaveTrivyCache
+                      type: Run
+                      timeout: 5m
+                      when:
+                        stageStatus: All
+                      spec:
+                        shell: Bash
+                        envVariables:
+                          TRIVY_CACHE_MODE: save
+                          TRIVY_CACHE_DATABASES: db
+                        command: ""
                   - step:
                       name: Start test dependencies from service manifest
                       identifier: StartTestDependencies
@@ -666,6 +691,17 @@ pipeline:
                         condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
                       steps:
                         - *restoreGradleCache
+                        - step:
+                            name: Restore Trivy databases from Delegate cache
+                            identifier: RestoreTrivyCache
+                            type: Run
+                            timeout: 5m
+                            spec:
+                              shell: Bash
+                              envVariables:
+                                TRIVY_CACHE_MODE: restore
+                                TRIVY_CACHE_DATABASES: both
+                              command: ""
                         - parallel:
                             - *prepareTrivy
                             - step:
@@ -700,6 +736,19 @@ pipeline:
                                   command: |
                                     set -euo pipefail
                                     SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/x/service-ci/scripts/verify.sh jar
+                        - step:
+                            name: Save Trivy databases to Delegate cache
+                            identifier: SaveTrivyCache
+                            type: Run
+                            timeout: 5m
+                            when:
+                              stageStatus: All
+                            spec:
+                              shell: Bash
+                              envVariables:
+                                TRIVY_CACHE_MODE: save
+                                TRIVY_CACHE_DATABASES: both
+                              command: ""
                         - step:
                             name: Build distroless JVM image
                             identifier: BuildJvm

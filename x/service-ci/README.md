@@ -52,6 +52,10 @@ The Gradle build restores and saves a local snapshot under `~/Library/Caches/har
 
 Look for **Restored Gradle dependencies and wrapper cache** in the restore step to confirm a cache hit. Gradle still downloads missing dependencies and refreshes changing dependencies on its normal schedule. A missing or unreadable snapshot allows the build to run with an empty cache.
 
+## Trivy database cache on the macOS runner
+
+Verify and Package restore Trivy's vulnerability database from `~/Library/Caches/harness/service-ci/trivy-0.74-v1` on the Delegate. Package also restores the Java index database. After each download step, the pipeline saves complete database snapshots back to that directory. The two databases have separate snapshots so a successful vulnerability database download is retained even when the Java database download fails. Trivy checks its database metadata and downloads updates when due; the scan steps use the prepared copies without downloading during scanning. Look for **Restored Trivy vulnerability database from Delegate cache** and **Restored Trivy Java index database from Delegate cache** in the restore step. The first run on a Delegate still needs to download each database, and other Delegates have their own caches.
+
 ## Ardent service conventions
 
 The ms-sample project supplies the JVM and native build conventions through its existing Spring Boot and GraalVM plugins. Its current test is a Spring context smoke test. To run it as an Ardent component test, put it in the component package and name DemoApplication explicitly in SpringBootTest. A service using the Ardent suites applies com.ardent.testing.unit-test, com.ardent.testing.component-test and com.ardent.testing.blackbox-test, with test packages starting with unit, component and blackbox respectively. Ardent suites use the service's JUnit Platform settings. Use an included ardent-plugin build for local co-development or configure the service to resolve approved published Gradle plugins. The pipeline runs the tasks the service declares.

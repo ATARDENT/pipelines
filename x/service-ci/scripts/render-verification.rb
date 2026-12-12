@@ -38,6 +38,16 @@ workspace.fetch("stage").dig("spec", "execution", "steps").first.fetch("step")
 verify, package = parallel.fetch("parallel").map { |entry| entry.fetch("stage") }
 verification_steps = verify.dig("spec", "execution", "steps")
 package_steps = package.dig("spec", "execution", "steps")
+package_jvm_steps = package_steps.find { |entry| entry.dig("stepGroup", "identifier") == "PackageJvm" }
+                           .fetch("stepGroup").fetch("steps")
+trivy_cache_script = File.read(File.expand_path("trivy-cache.sh", __dir__))
+[[verification_steps, ["RestoreTrivyCache", "SaveTrivyCache"]],
+ [package_jvm_steps, ["RestoreTrivyCache", "SaveTrivyCache"]]].each do |steps, identifiers|
+  identifiers.each do |identifier|
+    step = steps.find { |entry| entry.dig("step", "identifier") == identifier }.fetch("step")
+    step.fetch("spec")["command"] = trivy_cache_script
+  end
+end
 [verification_steps, package_steps].each do |steps|
   ["PrepareServiceCheckout", "CheckServiceCommit"].each do |identifier|
     step = steps.find { |entry| entry.dig("step", "identifier") == identifier }.fetch("step")
