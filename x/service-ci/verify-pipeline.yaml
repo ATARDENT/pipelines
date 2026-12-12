@@ -23,6 +23,9 @@ pipeline:
     - name: testLayout
       type: String
       value: ""
+    - name: skipVerify
+      type: String
+      value: "false"
     - name: architectureTest
       type: String
       value: ""
@@ -109,6 +112,9 @@ pipeline:
                 - AllErrors
               action:
                 type: MarkAsFailure
+        when:
+          pipelineStatus: Success
+          condition: <+pipeline.variables.skipVerify> == "false"
         delegateSelectors:
           - macos-arm64
         variables:

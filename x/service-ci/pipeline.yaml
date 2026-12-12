@@ -26,6 +26,9 @@ pipeline:
     - name: testLayout
       type: String
       value: <+input>.default(existing).allowedValues(existing,split)
+    - name: skipVerify
+      type: String
+      value: <+input>.default(false).allowedValues(false,true)
     - name: architectureTest
       type: String
       value: <+input>.default(false).allowedValues(false,true)
@@ -162,6 +165,7 @@ pipeline:
                       serviceRepository: <+pipeline.variables.serviceRepository>
                       serviceBranch: <+pipeline.variables.serviceBranch>
                       testLayout: <+pipeline.variables.testLayout>
+                      skipVerify: <+pipeline.variables.skipVerify>
                       architectureTest: <+pipeline.variables.architectureTest>
                       buildMode: <+pipeline.variables.buildMode>
                       nativeTestPreflight: <+pipeline.variables.nativeTestPreflight>
