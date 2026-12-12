@@ -57,6 +57,7 @@ Look for **Restored Gradle dependencies and wrapper cache** in the restore step 
 Verify and Package restore Trivy's vulnerability database from `~/Library/Caches/harness/service-ci/trivy-0.74-v1` on the Delegate. Package also restores the Java index database. After each download step, the pipeline saves complete database snapshots back to that directory. The two databases have separate snapshots so a successful vulnerability database download is retained even when the Java database download fails. Trivy checks its database metadata and downloads updates when due; the scan steps use the prepared copies without downloading during scanning. Look for **Restored Trivy vulnerability database from Delegate cache** and **Restored Trivy Java index database from Delegate cache** in the restore step. The first run on a Delegate still needs to download each database, and other Delegates have their own caches.
 
 When an update is due, Trivy downloads each database from Docker Hub and retries against Amazon ECR Public if that transfer fails. The database artifacts are OCI images; the Docker Hub connector pulls the scanner image, while Trivy retrieves the database artifacts itself.
+Each registry attempt has a 20-minute Trivy timeout, and the surrounding Harness download step has a 45-minute timeout to allow both attempts and container startup.
 
 ## Ardent service conventions
 

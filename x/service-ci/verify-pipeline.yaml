@@ -246,7 +246,7 @@ pipeline:
                       name: Prepare Trivy vulnerability database
                       identifier: PrepareTrivy
                       type: Run
-                      timeout: 20m
+                      timeout: 45m
                       spec:
                         connectorRef: dockerhubconnector
                         image: &trivyImage aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
@@ -254,10 +254,10 @@ pipeline:
                         command: |
                           set -eu
                           trivy --version
-                          if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                          if ! trivy --cache-dir service-ci/trivy-cache --timeout 20m image \
                               --no-progress --download-db-only --db-repository docker.io/aquasec/trivy-db:2; then
                               echo 'Docker Hub vulnerability DB download failed. Trying Amazon ECR Public.' >&2
-                              trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                              trivy --cache-dir service-ci/trivy-cache --timeout 20m image \
                                   --no-progress --download-db-only --db-repository public.ecr.aws/aquasecurity/trivy-db:2
                           fi
                   - step:
@@ -708,17 +708,17 @@ pipeline:
                                 name: Prepare Trivy Java database
                                 identifier: PrepareTrivyJava
                                 type: Run
-                                timeout: 20m
+                                timeout: 45m
                                 spec:
                                   connectorRef: dockerhubconnector
                                   image: *trivyImage
                                   shell: Sh
                                   command: |
                                     set -eu
-                                    if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                    if ! trivy --cache-dir service-ci/trivy-cache --timeout 20m image \
                                         --no-progress --download-java-db-only --java-db-repository docker.io/aquasec/trivy-java-db:1; then
                                         echo 'Docker Hub Java DB download failed. Trying Amazon ECR Public.' >&2
-                                        trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                        trivy --cache-dir service-ci/trivy-cache --timeout 20m image \
                                             --no-progress --download-java-db-only --java-db-repository public.ecr.aws/aquasecurity/trivy-java-db:1
                                     fi
                             - step:
