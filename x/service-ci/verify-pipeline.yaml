@@ -109,10 +109,21 @@ pipeline:
                     image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
                     shell: Bash
                     envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
                       GITHUB_APP_INSTALLATION_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
                     command: |
                       set -euo pipefail
                       : "${GITHUB_APP_INSTALLATION_TOKEN:?Configure the serviceCheckoutInstallationToken dynamic secret in Harness}"
+                      case "$GITHUB_APP_INSTALLATION_TOKEN" in
+                        ghs_*) ;;
+                        *) printf 'The checkout secret did not contain a GitHub App installation token.\n' >&2; exit 1 ;;
+                      esac
+                      GIT_TERMINAL_PROMPT=0 git \
+                        -c credential.helper= \
+                        -c 'credential.https://github.com.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_APP_INSTALLATION_TOKEN"; fi; }; f' \
+                        ls-remote --exit-code --heads \
+                        "https://github.com/ATARDENT/${SERVICE_REPO}.git" "$SERVICE_BRANCH" >/dev/null
                       export GITHUB_APP_INSTALLATION_TOKEN
                     outputVariables:
                       - name: GITHUB_APP_INSTALLATION_TOKEN
@@ -159,6 +170,10 @@ pipeline:
                         command: |
                           set -euo pipefail
                           : "${GITHUB_APP_INSTALLATION_TOKEN:?Build Workspace did not provide the service checkout token}"
+                          case "$GITHUB_APP_INSTALLATION_TOKEN" in
+                            ghs_*) ;;
+                            *) printf 'The token passed from Build Workspace is not a GitHub App installation token.\n' >&2; exit 1 ;;
+                          esac
                           mkdir -p service-ci
                           GIT_TERMINAL_PROMPT=0 git \
                             -c credential.helper= \
