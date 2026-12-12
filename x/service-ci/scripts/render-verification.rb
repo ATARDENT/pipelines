@@ -39,8 +39,8 @@ verify, package = parallel.fetch("parallel").map { |entry| entry.fetch("stage") 
 verification_steps = verify.dig("spec", "execution", "steps")
 package_steps = package.dig("spec", "execution", "steps")
 [verification_steps, package_steps].each do |steps|
-  checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
-  checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = commit
+  check = steps.find { |entry| entry.dig("step", "identifier") == "CheckServiceCommit" }.fetch("step")
+  check.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = commit
 end
 log_index = verification_steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
 log_template = verification_steps.fetch(log_index).fetch("step")

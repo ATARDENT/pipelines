@@ -99,36 +99,6 @@ pipeline:
                       [[ -n "$SERVICE_BRANCH" && "$SERVICE_BRANCH" != refs/* && "$SERVICE_BRANCH" != -* ]]
                       git check-ref-format "refs/heads/$SERVICE_BRANCH"
                       printf 'Preparing %s at %s (%s)\n' "$SERVICE_REPO" "$SERVICE_COMMIT" "$SERVICE_BRANCH"
-              - step:
-                  name: Resolve service checkout token
-                  identifier: ResolveCheckoutToken
-                  type: Run
-                  timeout: 2m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                    shell: Bash
-                    envVariables:
-                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
-                      SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
-                      GITHUB_APP_INSTALLATION_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
-                    command: |
-                      set -euo pipefail
-                      : "${GITHUB_APP_INSTALLATION_TOKEN:?Configure the serviceCheckoutInstallationToken dynamic secret in Harness}"
-                      case "$GITHUB_APP_INSTALLATION_TOKEN" in
-                        ghs_*) ;;
-                        *) printf 'The checkout secret did not contain a GitHub App installation token.\n' >&2; exit 1 ;;
-                      esac
-                      GIT_TERMINAL_PROMPT=0 git \
-                        -c credential.helper= \
-                        -c 'credential.https://github.com.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_APP_INSTALLATION_TOKEN"; fi; }; f' \
-                        ls-remote --exit-code --heads \
-                        "https://github.com/ATARDENT/${SERVICE_REPO}.git" "$SERVICE_BRANCH" >/dev/null
-                      export GITHUB_APP_INSTALLATION_TOKEN
-                    outputVariables:
-                      - name: GITHUB_APP_INSTALLATION_TOKEN
-                        type: Secret
-                        value: GITHUB_APP_INSTALLATION_TOKEN
     - parallel:
         - stage:
             name: Verify
@@ -157,33 +127,33 @@ pipeline:
                     step:
                       name: Checkout service branch
                       identifier: CheckoutService
-                      type: Run
+                      type: GitClone
                       timeout: 10m
+                      spec:
+                        connectorRef: githubconnector
+                        repoName: <+pipeline.variables.serviceRepository>
+                        build:
+                          type: branch
+                          spec:
+                            branch: <+pipeline.variables.serviceBranch>
+                        depth: 1
+                        cloneDirectory: service-source
+                  - &checkServiceCommit
+                    step:
+                      name: Check service commit
+                      identifier: CheckServiceCommit
+                      type: Run
+                      timeout: 2m
                       spec:
                         connectorRef: dockerhubconnector
                         image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
                         shell: Bash
                         envVariables:
-                          SERVICE_REPO: <+pipeline.variables.serviceRepository>
-                          SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
-                          GITHUB_APP_INSTALLATION_TOKEN: <+pipeline.stages.BuildWorkspace.spec.execution.steps.ResolveCheckoutToken.output.outputVariables.GITHUB_APP_INSTALLATION_TOKEN>
+                          EXPECTED_SERVICE_COMMIT: ""
                         command: |
                           set -euo pipefail
-                          : "${GITHUB_APP_INSTALLATION_TOKEN:?Build Workspace did not provide the service checkout token}"
-                          case "$GITHUB_APP_INSTALLATION_TOKEN" in
-                            ghs_*) ;;
-                            *) printf 'The token passed from Build Workspace is not a GitHub App installation token.\n' >&2; exit 1 ;;
-                          esac
                           mkdir -p service-ci
-                          GIT_TERMINAL_PROMPT=0 git \
-                            -c credential.helper= \
-                            -c 'credential.https://github.com.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_APP_INSTALLATION_TOKEN"; fi; }; f' \
-                            clone --depth=1 --no-tags --branch "$SERVICE_BRANCH" -- \
-                            "https://github.com/ATARDENT/${SERVICE_REPO}.git" service-ci/source
-                          if ! git -C service-ci/source show-ref --verify --quiet "refs/remotes/origin/$SERVICE_BRANCH"; then
-                            printf 'Service branch not found: %s\n' "$SERVICE_BRANCH" >&2
-                            exit 1
-                          fi
+                          mv service-source service-ci/source
                           git -C service-ci/source rev-parse --show-object-format
                           actual_commit=$(git -C service-ci/source rev-parse HEAD)
                           if [[ "$actual_commit" != "$EXPECTED_SERVICE_COMMIT" ]]; then
@@ -650,6 +620,7 @@ pipeline:
               execution:
                 steps:
                   - *checkoutService
+                  - *checkServiceCommit
                   - *checkoutTools
                   - step:
                       name: Record package commit
