@@ -255,10 +255,10 @@ pipeline:
                           set -eu
                           trivy --version
                           if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                              --no-progress --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2; then
-                              echo 'GitHub Container Registry download failed. Trying the Google registry mirror.' >&2
+                              --no-progress --download-db-only --db-repository docker.io/aquasec/trivy-db:2; then
+                              echo 'Docker Hub vulnerability DB download failed. Trying Amazon ECR Public.' >&2
                               trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                  --no-progress --download-db-only --db-repository mirror.gcr.io/aquasec/trivy-db:2
+                                  --no-progress --download-db-only --db-repository public.ecr.aws/aquasecurity/trivy-db:2
                           fi
                   - step:
                       name: Save Trivy vulnerability database to Delegate cache
@@ -716,8 +716,8 @@ pipeline:
                                   command: |
                                     set -eu
                                     if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
-                                        --no-progress --download-java-db-only --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1; then
-                                        echo 'GitHub Container Registry Java DB download failed. Trying Amazon ECR Public.' >&2
+                                        --no-progress --download-java-db-only --java-db-repository docker.io/aquasec/trivy-java-db:1; then
+                                        echo 'Docker Hub Java DB download failed. Trying Amazon ECR Public.' >&2
                                         trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
                                             --no-progress --download-java-db-only --java-db-repository public.ecr.aws/aquasecurity/trivy-java-db:1
                                     fi
