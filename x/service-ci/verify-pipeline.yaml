@@ -20,6 +20,9 @@ pipeline:
     - name: serviceBranch
       type: String
       value: ""
+    - name: serviceUuid
+      type: String
+      value: ""
     - name: testLayout
       type: String
       value: ""
@@ -849,8 +852,70 @@ pipeline:
                                 if [[ -f "$golden" ]]; then
                                     python3 service-ci/tools/x/service-ci/scripts/golden_sbom.py "$golden" service-ci/reports/image-sbom.json
                                 else
-                                    printf '%s\n' 'Golden SBOM pending review. Local candidate only.'
+                                    printf '%s\n' 'Golden SBOM pending review. No inventory baseline gate is configured.'
                                 fi
+                    - step:
+                        name: Publish scanned ARM64 image to Docker Hub
+                        identifier: PublishJvmImage
+                        type: BuildAndPushDockerRegistry
+                        timeout: 30m
+                        spec:
+                          connectorRef: dockerhubconnector
+                          repo: atardent/<+pipeline.variables.serviceRepository>
+                          tags:
+                            - s-<+pipeline.variables.serviceUuid>
+                          envVariables:
+                            PLUGIN_PUSH_ONLY: "true"
+                            PLUGIN_SOURCE_TAR_PATH: /harness/service-ci/service-image.tar
+                    - step:
+                        name: Checkout service registration index
+                        identifier: CheckoutServiceIndex
+                        type: GitClone
+                        spec:
+                          connectorRef: githubconnector
+                          repoName: indexing
+                          build:
+                            type: branch
+                            spec:
+                              branch: main
+                          depth: 1
+                          cloneDirectory: service-ci/indexing
+                    - step:
+                        name: Register published service image
+                        identifier: RegisterServiceImage
+                        type: Run
+                        timeout: 5m
+                        spec:
+                          shell: Bash
+                          envVariables:
+                            SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                            SERVICE_UUID: <+pipeline.variables.serviceUuid>
+                          command: |
+                            set -euo pipefail
+                            commit=$(cat service-ci/commit)
+                            index=service-ci/indexing
+                            script=service-ci/tools/x/service-ci/scripts/service-index.rb
+                            git -C "$index" config user.name 'service-ci[bot]'
+                            git -C "$index" config user.email 'service-ci@users.noreply.github.com'
+                            for attempt in 1 2 3 4 5; do
+                                git -C "$index" fetch origin main
+                                git -C "$index" checkout -B main FETCH_HEAD
+                                read -r registered uuid < <(ruby "$script" lookup "$index/service.yaml" "$SERVICE_REPO" "$commit")
+                                [[ "$uuid" == "$SERVICE_UUID" ]]
+                                if [[ "$registered" == true ]]; then
+                                    printf 'Already registered %s as s-%s\n' "$commit" "$uuid"
+                                    exit 0
+                                fi
+                                ruby "$script" register "$index/service.yaml" "$SERVICE_REPO" "$commit"
+                                git -C "$index" add service.yaml
+                                git -C "$index" commit -m "Register $SERVICE_REPO@$commit"
+                                if GIT_TERMINAL_PROMPT=0 git -C "$index" push origin HEAD:main; then
+                                    exit 0
+                                fi
+                                sleep "$attempt"
+                            done
+                            printf 'Could not register published image after five attempts. Rerun Service CI.\n' >&2
+                            exit 1
               - stepGroup:
                   name: Native
                   identifier: PackageNative

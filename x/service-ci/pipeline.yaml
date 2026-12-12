@@ -147,6 +147,40 @@ pipeline:
                     depth: 1
                     cloneDirectory: service-ci/tools
               - step:
+                  name: Checkout service registration index
+                  identifier: CheckoutServiceIndex
+                  type: GitClone
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: indexing
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+                    depth: 1
+                    cloneDirectory: service-ci/indexing
+              - step:
+                  name: Check service registration
+                  identifier: CheckServiceRegistration
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    shell: Bash
+                    envVariables:
+                      SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                    command: |
+                      set -euo pipefail
+                      commit=$(git -C service-ci/source rev-parse HEAD)
+                      read -r SERVICE_REGISTERED SERVICE_UUID < <(
+                          ruby service-ci/tools/x/service-ci/scripts/service-index.rb lookup \
+                              service-ci/indexing/service.yaml "$SERVICE_REPO" "$commit"
+                      )
+                      export SERVICE_REGISTERED SERVICE_UUID
+                      printf 'Service registration: %s (s-%s)\n' "$SERVICE_REGISTERED" "$SERVICE_UUID"
+                    outputVariables:
+                      - name: SERVICE_REGISTERED
+                      - name: SERVICE_UUID
+              - step:
                   name: Generate verification stage
                   identifier: GenerateVerification
                   type: Run
@@ -177,43 +211,13 @@ pipeline:
                       submitNative: <+pipeline.variables.submitNative>
                       nativeQueueRepository: <+pipeline.variables.nativeQueueRepository>
                       nativeQueueBranch: <+pipeline.variables.nativeQueueBranch>
+                      serviceUuid: <+pipeline.stages.DiscoverDependencies.spec.execution.steps.CheckServiceRegistration.output.outputVariables.SERVICE_UUID>
     - stage:
         name: Verify and Package Service
         identifier: RunVerification
         type: Dynamic
-        spec:
-          source: <+pipeline.stages.DiscoverDependencies.spec.execution.steps.GenerateVerification.output.outputVariables.VERIFICATION_PIPELINE>
-    - stage:
-        name: Index registration pending
-        identifier: IndexRegistration
-        type: CI
         when:
           pipelineStatus: Success
-          condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
-        delegateSelectors:
-          - macos-arm64
-        variables:
-          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
-            type: String
-            value: "true"
+          condition: <+pipeline.variables.buildMode> != "jvm" || <+pipeline.variables.buildJvmImage> != "true" || <+pipeline.stages.DiscoverDependencies.spec.execution.steps.CheckServiceRegistration.output.outputVariables.SERVICE_REGISTERED> != "true"
         spec:
-          cloneCodebase: false
-          platform:
-            os: MacOS
-            arch: Arm64
-          runtime:
-            type: Docker
-            spec: {}
-          execution:
-            steps:
-              - step:
-                  name: Record indexing as pending
-                  identifier: RegistrationPending
-                  type: Run
-                  timeout: 20m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                    shell: Bash
-                    command: |
-                      printf '%s\n' 'Index registration pending.'
+          source: <+pipeline.stages.DiscoverDependencies.spec.execution.steps.GenerateVerification.output.outputVariables.VERIFICATION_PIPELINE>
