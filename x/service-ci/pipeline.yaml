@@ -140,7 +140,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: main
+                        branch: fix/service-ci
                     depth: 1
                     cloneDirectory: service-ci/tools
               - step:
