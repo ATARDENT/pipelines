@@ -204,7 +204,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: main
+                        branch: fix/service-ci
                     depth: 1
                     cloneDirectory: service-ci/tools
               - step:
@@ -761,7 +761,7 @@ pipeline:
                             TRIVY_CACHE_DATABASES: both
                           command: ""
                     - step:
-                        name: Build distroless JVM image
+                        name: Build JVM image for ARM64
                         identifier: BuildJvm
                         type: Run
                         timeout: 20m
@@ -787,7 +787,7 @@ pipeline:
                                 exit 1
                             fi
                             commit=$(cat service-ci/commit)
-                            docker build --platform linux/amd64 --file service-ci/tools/x/service-ci/Dockerfile.jvm \
+                            docker build --platform linux/arm64 --file service-ci/tools/x/service-ci/Dockerfile.jvm \
                                 --label "org.opencontainers.image.revision=$commit" \
                                 --tag "service-ci:$commit" service-ci/image-context
                             docker save --output service-ci/service-image.tar "service-ci:$commit"
