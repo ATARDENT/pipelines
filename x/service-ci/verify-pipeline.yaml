@@ -123,6 +123,28 @@ pipeline:
                 spec: {}
               execution:
                 steps:
+                  - &prepareServiceCheckout
+                    step:
+                      name: Prepare service checkout
+                      identifier: PrepareServiceCheckout
+                      type: Run
+                      timeout: 2m
+                      spec:
+                        connectorRef: dockerhubconnector
+                        image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                        shell: Bash
+                        envVariables:
+                          SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                          EXPECTED_SERVICE_COMMIT: ""
+                        command: |
+                          set -euo pipefail
+                          case ${#EXPECTED_SERVICE_COMMIT} in
+                            40) object_format=sha1 ;;
+                            64) object_format=sha256 ;;
+                            *) printf 'Discovery returned an invalid service commit.\n' >&2; exit 1 ;;
+                          esac
+                          git init --object-format="$object_format" service-source
+                          git -C service-source remote add origin "https://github.com/ATARDENT/${SERVICE_REPO}.git"
                   - &checkoutService
                     step:
                       name: Checkout service branch
@@ -619,6 +641,7 @@ pipeline:
                 spec: {}
               execution:
                 steps:
+                  - *prepareServiceCheckout
                   - *checkoutService
                   - *checkServiceCommit
                   - *checkoutTools
