@@ -796,12 +796,20 @@ pipeline:
                           shell: Sh
                           command: |
                             set -eu
+                            scan_status=0
                             trivy --cache-dir service-ci/trivy-cache image --skip-db-update --skip-java-db-update \
                                 --input service-ci/service-image.tar --no-progress \
-                                --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json
+                                --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json \
+                                || scan_status=$?
+                            if [ -s service-ci/reports/trivy-image.json ]; then
+                                printf 'Image scan findings (HIGH and CRITICAL):\n'
+                                trivy convert --format table --severity HIGH,CRITICAL --scanners vuln,secret \
+                                    service-ci/reports/trivy-image.json || true
+                            fi
                             trivy --cache-dir service-ci/trivy-cache image --skip-db-update --skip-java-db-update \
                                 --input service-ci/service-image.tar --no-progress \
                                 --format cyclonedx --output service-ci/reports/image-sbom.json
+                            exit "$scan_status"
                     - parallel:
                         - step:
                             name: Validate image CycloneDX SBOM
