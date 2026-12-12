@@ -205,13 +205,13 @@ pipeline:
                           fi
                   - &prepareTrivy
                     step:
-                      name: Prepare Trivy database
+                      name: Prepare Trivy vulnerability database
                       identifier: PrepareTrivy
                       type: Run
                       timeout: 20m
                       spec:
                         connectorRef: dockerhubconnector
-                        image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                        image: &trivyImage aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
                         shell: Sh
                         command: |
                           set -eu
@@ -548,7 +548,7 @@ pipeline:
                       timeout: 20m
                       spec:
                         connectorRef: dockerhubconnector
-                        image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                        image: *trivyImage
                         shell: Sh
                         command: |
                           set -eu
@@ -641,6 +641,23 @@ pipeline:
                         - parallel:
                             - *prepareTrivy
                             - step:
+                                name: Prepare Trivy Java database
+                                identifier: PrepareTrivyJava
+                                type: Run
+                                timeout: 20m
+                                spec:
+                                  connectorRef: dockerhubconnector
+                                  image: *trivyImage
+                                  shell: Sh
+                                  command: |
+                                    set -eu
+                                    if ! trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                        --no-progress --download-java-db-only --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1; then
+                                        echo 'GitHub Container Registry Java DB download failed. Trying Amazon ECR Public.' >&2
+                                        trivy --cache-dir service-ci/trivy-cache --timeout 6m image \
+                                            --no-progress --download-java-db-only --java-db-repository public.ecr.aws/aquasecurity/trivy-java-db:1
+                                    fi
+                            - step:
                                 name: Prepare JVM image context
                                 identifier: PrepareJvmImageContext
                                 type: Run
@@ -693,13 +710,15 @@ pipeline:
                             timeout: 20m
                             spec:
                               connectorRef: dockerhubconnector
-                              image: aquasec/trivy:0.74.0@sha256:55ad20f8a239a3e95427e60b8aaea38788550c18a3f1772976bebf732e6ae166
+                              image: *trivyImage
                               shell: Sh
                               command: |
                                 set -eu
-                                trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                                trivy --cache-dir service-ci/trivy-cache image --skip-db-update --skip-java-db-update \
+                                    --input service-ci/service-image.tar --no-progress \
                                     --severity HIGH,CRITICAL --exit-code 1 --format json --output service-ci/reports/trivy-image.json
-                                trivy --cache-dir service-ci/trivy-cache image --skip-db-update --input service-ci/service-image.tar --no-progress \
+                                trivy --cache-dir service-ci/trivy-cache image --skip-db-update --skip-java-db-update \
+                                    --input service-ci/service-image.tar --no-progress \
                                     --format cyclonedx --output service-ci/reports/image-sbom.json
                         - parallel:
                             - step:
