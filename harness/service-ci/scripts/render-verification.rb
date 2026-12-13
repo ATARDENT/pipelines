@@ -30,17 +30,30 @@ pipeline.fetch("variables").each do |variable|
   variable["value"] = value
 end
 
-workspace, parallel = pipeline.fetch("stages")
+workspace, verify_entry, package_entry = pipeline.fetch("stages")
 commit = ENV.fetch("SERVICE_COMMIT")
 workspace.fetch("stage").dig("spec", "execution", "steps").first.fetch("step")
          .fetch("spec").fetch("envVariables")["SERVICE_COMMIT"] = commit
 
-verify, package = parallel.fetch("parallel").map { |entry| entry.fetch("stage") }
+verify = verify_entry.fetch("stage")
+package = package_entry.fetch("stage")
 verification_steps = verify.dig("spec", "execution", "steps")
 package_steps = package.dig("spec", "execution", "steps")
+package_jvm_steps = package_steps.find { |entry| entry.dig("stepGroup", "identifier") == "PackageJvm" }
+                           .fetch("stepGroup").fetch("steps")
+trivy_cache_script = File.read(File.expand_path("trivy-cache.sh", __dir__))
+[[verification_steps, ["RestoreTrivyCache", "SaveTrivyCache"]],
+ [package_jvm_steps, ["RestoreTrivyCache", "SaveTrivyCache"]]].each do |steps, identifiers|
+  identifiers.each do |identifier|
+    step = steps.find { |entry| entry.dig("step", "identifier") == identifier }.fetch("step")
+    step.fetch("spec")["command"] = trivy_cache_script
+  end
+end
 [verification_steps, package_steps].each do |steps|
-  checkout = steps.find { |entry| entry.dig("step", "identifier") == "CheckoutService" }.fetch("step")
-  checkout.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = commit
+  ["PrepareServiceCheckout", "CheckServiceCommit"].each do |identifier|
+    step = steps.find { |entry| entry.dig("step", "identifier") == identifier }.fetch("step")
+    step.fetch("spec").fetch("envVariables")["EXPECTED_SERVICE_COMMIT"] = commit
+  end
 end
 log_index = verification_steps.index { |entry| entry.dig("step", "identifier") == "FollowTestDependencyLogs" }
 log_template = verification_steps.fetch(log_index).fetch("step")

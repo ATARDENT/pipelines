@@ -1,0 +1,6 @@
+ARG RUNTIME_IMAGE=bellsoft/hardened-liberica-runtime-container:jre-25-distroless-musl@sha256:7fe25db17980ca284ea04ecb85d81e1025f4d8d69bc3b37a4df70e048f715c7c
+FROM ${RUNTIME_IMAGE}
+WORKDIR /app
+COPY --chown=appuser:appuser service.jar /app/service.jar
+USER appuser
+ENTRYPOINT ["/usr/bin/java", "-jar", "/app/service.jar"]

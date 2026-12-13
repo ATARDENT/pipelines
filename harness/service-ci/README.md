@@ -2,21 +2,25 @@
 
 Service CI checks out one Spring Boot repository and records its exact commit. The default test layout continues to run the existing combined Gradle checks and packaging. Services can opt into named Gradle steps for unit tests, component and black-box integration tests, static analysis, and coverage in the same workspace. Packaging generates a CycloneDX SBOM from the service’s runtime dependencies. Trivy prepares its vulnerability database in parallel with Gradle and scans the SBOM after packaging. Semgrep scans the separate source checkout in parallel. Native queue submission runs in **Package → Native** with its own GitHub credential.
 
+Verify finishes before Package starts, so their Gradle builds do not compete for the same Delegate. Package runs for enabled build modes even if Verify fails; Verify remains failed and keeps the overall pipeline result failed.
+Set `skipVerify=true` at run time to skip Verify and run only the enabled Package mode. The default is `false`. For a JVM package, set `buildMode=jvm` and `buildJvmImage=true`; native packaging runs with `buildMode=native`. Skipping Verify also skips its tests, source scans, and dependency scan, while Package still builds and scans the JVM image when enabled.
+
 ## Pilot settings
 
 Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Delegate 3.x selected by `macos-arm64`. Run the delegate and its Linux container engine before starting Service CI. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
 
-- The service repository and branch are the CI codebase. Automatic checkout is disabled because `CheckoutService` uses `git clone` to select the remote's SHA-1 or SHA-256 format. `CheckoutTools` uses `githubconnector` to check out `ATARDENT/pipelines` on `main` into `service-ci/tools`.
-- In the Harness project, create a dynamic text secret with identifier `serviceCheckoutInstallationToken` using a Custom Secrets Manager configured with the existing GitHub App and installation. Set the manager's `github_app_private_key` input to `<+secrets.getValue("GITHUB_APP_PRIVATE_KEY")>` for a project-level key, or qualify the reference with `org.` or `account.` for an inherited key. Have the manager return a fresh installation token with Contents read access to the service repositories. The checkout step receives only the short-lived token. See [Harness's GitHub App token setup](https://harness-developer.netlify.app/docs/continuous-integration/ci-articles-faqs/articles/github-app-pat-dispenser/).
+- The service repository and branch are the CI codebase. Automatic checkout is disabled because Discovery uses `git clone` to select the remote's SHA-1 or SHA-256 format. Verify and Package initialize the service checkout with that commit's object format before `githubconnector` fetches the same branch. They then check the fetched commit against the revision selected by Discovery. During branch testing, `CheckoutTools` uses `githubconnector` to check out `ATARDENT/pipelines` on `fix/service-ci` into `service-ci/tools`. Point it back to `main` when the pipeline changes are merged.
+- In the Harness project, create a dynamic text secret with identifier `serviceCheckoutInstallationToken` using a Custom Secrets Manager configured with the existing GitHub App and installation. Set the manager's `github_app_private_key` input to `<+secrets.getValue("GITHUB_APP_PRIVATE_KEY")>` for a project-level key, or qualify the reference with `org.` or `account.` for an inherited key. Have the manager return a fresh installation token with Contents read access to the service repositories. Discovery receives the short-lived token. See [Harness's GitHub App token setup](https://harness-developer.netlify.app/docs/continuous-integration/ci-articles-faqs/articles/github-app-pat-dispenser/).
 - Supply serviceRepository as a repository name under ATARDENT and serviceBranch as a short branch name. The service uses the Gradle wrapper and exposes a root Spring Boot bootJar. Service CI uses the Ardent unitTest task when available and otherwise uses test. The componentTest and blackBoxTest tasks must produce separate JUnit results.
 - Set architectureTest to enable archTest and coverageMinimum to a line coverage fraction to make coverage a gate. The default "report" generates coverage without a minimum. Native AOT preflight runs processAot and processTestAot when enabled. Set nativeTestPreflight=true to run the optional native preflight gate before queuing. The worker runs native tests again and tests the built native container.
 - Keep buildJvmImage and submitNative false for the first checks-only runs. This gives a pilot with no registry, queue, or Hetzner side effects. SCA, SAST and Qlty are blocking. The pilot service still needs its own startup smoke test and fixtures.
-- Set buildJvmImage=true on the Mac runner when its container engine permits privileged Docker-in-Docker. The isolated builder uses a private Unix socket and creates a Java 25 Distroless nonroot image for `linux/amd64` deployment. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
+- Set buildJvmImage=true on the Mac runner when its container engine permits privileged Docker-in-Docker. The isolated builder uses a private Unix socket and creates a Java 25 BellSoft hardened JRE image for `linux/arm64` deployment. It produces service-image.tar, runs Trivy container security scanning and validates the image CycloneDX SBOM. After successful scans, the Docker Hub connector publishes that exact archive as `atardent/SERVICE:s-UUID`, then the GitHub connector records the commit and UUID in `ATARDENT/indexing` on `main`. The Docker Hub connector needs push access to each service repository; the GitHub connector needs Contents write access to `indexing`. A baseline at golden/SERVICE/jvm.cdx.json gates inventory changes when present. Retain the image, reports and commit from a successful run using the configured S3 upload.
+- Discovery reads `indexing/service.yaml` before starting verification or packaging. For an already registered JVM image commit, it skips the dynamic Verify and Package stage. The index key is `SERVICE@COMMIT`; each entry contains `deputy` (a stable UUIDv5), `commit`, and `repo`. Failed image builds and failed pushes do not add an entry. Checks-only and native runs still execute normally.
 - Use a protected, reviewed branch for Golden SBOM baselines, one per service, runtime and platform. Approve changes to component identities and versions after review. Use separate runtime dependency and image inventories in the native path. An image scan of a stripped native executable cannot observe all dependencies that were linked into it.
 
 ## Test dependencies
 
-Project X uses the Harness Dynamic Stage feature (`PIPE_DYNAMIC_STAGE_EXECUTION`). Discovery loads the verification pipeline and renderer from the protected `pipelines/main` tools checkout. The verification stage uses its own stage network and starts services there.
+Project X uses the Harness Dynamic Stage feature (`PIPE_DYNAMIC_STAGE_EXECUTION`). Discovery loads the verification pipeline and renderer from the `pipelines/fix/service-ci` tools checkout during branch testing. The verification stage uses its own stage network and starts services there.
 
 A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
 
@@ -27,6 +31,8 @@ Use `testEnvironment` to pass string environment variables to Gradle, including 
 ## Test layout
 
 **Verify and Package Service** contains three sibling CI stages. **Build Workspace** validates and prints the service revision selected at discovery. **Verify** and **Package** then run in parallel, checking out that same revision in their own workspaces. Verify runs the tests and source scans.
+
+Verify and Package use the existing GitHub connector for their service checkouts. Discovery resolves the installation token earlier to read the service manifest and select the revision.
 
 - **JVM** runs when `buildMode=jvm` and `buildJvmImage=true`. It prepares its JAR and Trivy database, builds and scans the image, then validates the image SBOM and compares it with the approved baseline in parallel.
 - **Native** runs when `buildMode=native`. It records the native build request for the downstream worker and submits it for main when `submitNative=true`.
@@ -49,6 +55,13 @@ Gradle keeps its dependencies and test execution data in the shared workspace. T
 The Gradle build restores and saves a local snapshot under `~/Library/Caches/harness/service-ci/gradle-v1` on the Delegate. A snapshot contains the Gradle module cache and wrapper distributions for one service repository, branch and runner architecture. The first run on a Delegate populates its cache. Later runs on the same Delegate copy the snapshot into their own workspace before Gradle starts. Each run writes a separate Gradle home.
 
 Look for **Restored Gradle dependencies and wrapper cache** in the restore step to confirm a cache hit. Gradle still downloads missing dependencies and refreshes changing dependencies on its normal schedule. A missing or unreadable snapshot allows the build to run with an empty cache.
+
+## Trivy database cache on the macOS runner
+
+Verify and Package restore Trivy's vulnerability database from `~/Library/Caches/harness/service-ci/trivy-0.74-v1` on the Delegate. Package also restores the Java index database. After each download step, the pipeline saves complete database snapshots back to that directory. The two databases have separate snapshots so a successful vulnerability database download is retained even when the Java database download fails. Trivy checks its database metadata and downloads updates when due; the scan steps use the prepared copies without downloading during scanning. Look for **Restored Trivy vulnerability database from Delegate cache** and **Restored Trivy Java index database from Delegate cache** in the restore step. The first run on a Delegate still needs to download each database, and other Delegates have their own caches.
+
+When an update is due, Trivy downloads each database from Docker Hub and retries against Amazon ECR Public if that transfer fails. The database artifacts are OCI images; the Docker Hub connector pulls the scanner image, while Trivy retrieves the database artifacts itself.
+Each registry attempt has a 20-minute Trivy timeout, and the surrounding Harness download step has a 45-minute timeout to allow both attempts and container startup.
 
 ## Ardent service conventions
 
@@ -75,10 +88,10 @@ Create the service image repository in the Docker Hub account or organization yo
 
 ```bash
 printf '%s' "$DOCKER_HUB_TOKEN" | docker login --username "$DOCKER_HUB_USERNAME" --password-stdin
-bash x/service-ci/scripts/release-image.sh "$IMAGE_TAR" "$COMMIT_SHA" \
+bash harness/service-ci/scripts/release-image.sh "$IMAGE_TAR" "$COMMIT_SHA" \
     "docker.io/$DOCKER_HUB_NAMESPACE/$IMAGE_REPOSITORY" "$RELEASE_TAG" "$GOLDEN_SBOM"
 ```
 
 The script scans the exact archive from a successful JVM or native build, checks it against the approved Golden SBOM, pushes a candidate tag, signs and attests the resulting digest, verifies both, and then applies the release tag. Serialize releases to the same tag. Run these commands separately after Service CI creates the archive. Keep Docker Hub credentials and signing keys in the trusted publishing environment.
 
-Index registration is a placeholder and makes no database calls. Hetzner worker scheduling requires project setup. The local service sample supplies a basic Spring Boot test and GraalVM configuration, and needs separate component and black-box suites for a real pilot.
+Hetzner worker scheduling requires project setup. The local service sample supplies a basic Spring Boot test and GraalVM configuration, and needs separate component and black-box suites for a real pilot.
