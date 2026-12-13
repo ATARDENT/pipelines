@@ -903,15 +903,23 @@ pipeline:
                           envVariables:
                             SERVICE_REPO: <+pipeline.variables.serviceRepository>
                             SERVICE_UUID: SERVICE_UUID_PLACEHOLDER
+                            GITHUB_INDEX_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
                           command: |
                             set -euo pipefail
+                            : "${GITHUB_INDEX_TOKEN:?Configure the serviceCheckoutInstallationToken GitHub App secret}"
                             commit=$(cat service-ci/commit)
                             index=service-ci/indexing
                             script=service-ci/tools/harness/service-ci/scripts/service-index.rb
+                            index_git() {
+                                GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git \
+                                    -c credential.helper= \
+                                    -c 'credential.https://github.com.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_INDEX_TOKEN"; fi; }; f' \
+                                    -C "$index" "$@"
+                            }
                             git -C "$index" config user.name 'service-ci[bot]'
                             git -C "$index" config user.email 'service-ci@users.noreply.github.com'
                             for attempt in 1 2 3 4 5; do
-                                git -C "$index" fetch origin main
+                                index_git fetch origin main
                                 git -C "$index" checkout -B main FETCH_HEAD
                                 read -r registered uuid < <(ruby "$script" lookup "$index/service.yaml" "$SERVICE_REPO" "$commit")
                                 [[ "$uuid" == "$SERVICE_UUID" ]]
@@ -922,7 +930,7 @@ pipeline:
                                 ruby "$script" register "$index/service.yaml" "$SERVICE_REPO" "$commit"
                                 git -C "$index" add service.yaml
                                 git -C "$index" commit -m "Register $SERVICE_REPO@$commit"
-                                if GIT_TERMINAL_PROMPT=0 git -C "$index" push origin HEAD:main; then
+                                if index_git push origin HEAD:main; then
                                     exit 0
                                 fi
                                 sleep "$attempt"
