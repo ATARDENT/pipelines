@@ -903,10 +903,10 @@ pipeline:
                           envVariables:
                             SERVICE_REPO: <+pipeline.variables.serviceRepository>
                             SERVICE_UUID: SERVICE_UUID_PLACEHOLDER
-                            GITHUB_INDEX_TOKEN: <+secrets.getValue("serviceCheckoutInstallationToken")>
+                            GITHUB_INDEX_TOKEN: <+secrets.getValue("serviceIndexWriteToken")>
                           command: |
                             set -euo pipefail
-                            : "${GITHUB_INDEX_TOKEN:?Configure the serviceCheckoutInstallationToken GitHub App secret}"
+                            : "${GITHUB_INDEX_TOKEN:?Configure the serviceIndexWriteToken Harness secret}"
                             commit=$(cat service-ci/commit)
                             index=service-ci/indexing
                             script=service-ci/tools/harness/service-ci/scripts/service-index.rb
