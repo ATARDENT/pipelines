@@ -20,9 +20,6 @@ pipeline:
     - name: serviceBranch
       type: String
       value: ""
-    - name: serviceUuid
-      type: String
-      value: ""
     - name: testLayout
       type: String
       value: ""
@@ -863,7 +860,7 @@ pipeline:
                           connectorRef: dockerhubconnector
                           repo: atardent/<+pipeline.variables.serviceRepository>
                           tags:
-                            - s-<+pipeline.variables.serviceUuid>
+                            - SERVICE_IMAGE_TAG_PLACEHOLDER
                           envVariables:
                             PLUGIN_PUSH_ONLY: "true"
                             PLUGIN_SOURCE_TAR_PATH: /harness/service-ci/service-image.tar
@@ -889,7 +886,7 @@ pipeline:
                           shell: Bash
                           envVariables:
                             SERVICE_REPO: <+pipeline.variables.serviceRepository>
-                            SERVICE_UUID: <+pipeline.variables.serviceUuid>
+                            SERVICE_UUID: SERVICE_UUID_PLACEHOLDER
                           command: |
                             set -euo pipefail
                             commit=$(cat service-ci/commit)

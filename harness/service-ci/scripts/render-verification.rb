@@ -27,10 +27,12 @@ pipeline.fetch("variables").each do |variable|
   if value.include?("<" + "+") || value.include?("$" + "{{")
     abort "Service CI inputs must resolve to literal values."
   end
-  if name == "serviceUuid" && !/\A[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/.match?(value)
-    abort "Service CI image UUID is missing or invalid."
-  end
   variable["value"] = value
+end
+
+service_uuid = ENV.fetch("serviceUuid")
+unless /\A[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/.match?(service_uuid)
+  abort "Service CI image UUID is missing or invalid."
 end
 
 workspace, verify_entry, package_entry = pipeline.fetch("stages")
@@ -44,6 +46,10 @@ verification_steps = verify.dig("spec", "execution", "steps")
 package_steps = package.dig("spec", "execution", "steps")
 package_jvm_steps = package_steps.find { |entry| entry.dig("stepGroup", "identifier") == "PackageJvm" }
                            .fetch("stepGroup").fetch("steps")
+publish = package_jvm_steps.find { |entry| entry.dig("step", "identifier") == "PublishJvmImage" }.fetch("step")
+publish.fetch("spec")["tags"] = ["s-#{service_uuid}"]
+register = package_jvm_steps.find { |entry| entry.dig("step", "identifier") == "RegisterServiceImage" }.fetch("step")
+register.fetch("spec").fetch("envVariables")["SERVICE_UUID"] = service_uuid
 trivy_cache_script = File.read(File.expand_path("trivy-cache.sh", __dir__))
 [[verification_steps, ["RestoreTrivyCache", "SaveTrivyCache"]],
  [package_jvm_steps, ["RestoreTrivyCache", "SaveTrivyCache"]]].each do |steps, identifiers|
