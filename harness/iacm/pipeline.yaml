@@ -1,0 +1,427 @@
+# Harness prerequisites in default / Project_Shifu:
+# - IaCM workspace IDs kong_on_vultr_sit and kong_on_vultr_prod.
+#   Configure the Git connector, repository, and Terraform folder on each workspace.
+#   The current root is stacks/kong-on-vultr. Use each environment's own root when available.
+# - Workspace environment bindings:
+#   STATE_BUCKET and STATE_REGION for a versioned S3 bucket. The state key is
+#   <workspace identifier>/terraform.tfstate. Migrate existing state to that key first.
+#   STATE_READ_ACCESS_KEY_ID / STATE_READ_SECRET_ACCESS_KEY for read-only state access.
+#   STATE_WRITE_ACCESS_KEY_ID / STATE_WRITE_SECRET_ACCESS_KEY for state writes and lockfile access.
+#   VULTR_PLAN_API_KEY (read-only) and VULTR_APPLY_API_KEY for the same Vultr account.
+#   KONG_SSH_PRIVATE_KEY is the unencrypted key used only by Apply.
+#   Set ssh_key_id as a workspace Terraform variable for the matching Vultr public key.
+# - Configure dockerhubconnector and the account groups referenced by the approvals.
+# Protect main and this pipeline definition. Permit SIT branch plans only for trusted
+# contributors with access to SIT state. Keep credentials in secret-backed workspace bindings.
+pipeline:
+  name: Infrastructure Operations
+  identifier: infrastructure_operations
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  description: Run one Terraform operation against the selected IaCM workspace.
+  allowStageExecutions: false
+  variables:
+    - name: environment
+      type: String
+      value: <+input>.default(sit).allowedValues(sit,prod)
+    - name: cloud_platform
+      type: String
+      value: <+input>.default(vultr).allowedValues(vultr)
+    - name: stack
+      type: String
+      value: <+input>.default(kong).allowedValues(kong)
+    - name: action
+      type: String
+      value: <+input>.default(plan).allowedValues(plan,apply,import,state-list,state-remove,force-unlock)
+    - name: branch
+      type: String
+      value: <+input>.default(main)
+    - name: resource_address
+      type: String
+      description: Required for import and state-remove. Optional for state-list.
+      value: <+input>.default("")
+    - name: cloud_resource_id
+      type: String
+      description: Existing cloud resource ID for import.
+      value: <+input>.default("")
+    - name: lock_id
+      type: String
+      description: Stale lock UUID for force-unlock.
+      value: <+input>.default("")
+  stages:
+    - stage:
+        name: Terraform Operations
+        identifier: terraform_operations
+        type: IACM
+        timeout: 3h
+        spec:
+          workspace: '<+pipeline.variables.stack + "_on_" + pipeline.variables.cloud_platform + "_" + pipeline.variables.environment>'
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Prepare Terraform operation
+                  identifier: prepare
+                  type: Run
+                  timeout: 10m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      ACTION: <+pipeline.variables.action>
+                      ENVIRONMENT: <+pipeline.variables.environment>
+                      BRANCH: <+pipeline.variables.branch>
+                      RESOURCE_ADDRESS: <+pipeline.variables.resource_address>
+                      CLOUD_RESOURCE_ID: <+pipeline.variables.cloud_resource_id>
+                      LOCK_ID: <+pipeline.variables.lock_id>
+                    command: |
+                      set -euo pipefail
+                      umask 077
+                      mkdir /harness/.iacm-run
+                      cat > /harness/.iacm-run/terraform.sh <<'TERRAFORM_SCRIPT'
+                      #!/usr/bin/env bash
+                      set -euo pipefail
+                      umask 077
+                      export TF_IN_AUTOMATION=1 TF_INPUT=0 TF_WORKSPACE=default
+                      run_dir=/harness/.iacm-run
+                      repo=/harness/infra
+
+                      fail() {
+                        printf '%s\n' "$*" >&2
+                        exit 1
+                      }
+
+                      require_argument() {
+                        [[ -n $1 && $1 != -* && $1 != *$'\n'* && $1 != *$'\r'* ]] ||
+                          fail "Provide a valid $2."
+                      }
+
+                      operation=$1
+                      if [[ $operation == prepare ]]; then
+                        git check-ref-format "refs/heads/$BRANCH" >/dev/null || fail "Invalid branch."
+                        if [[ $BRANCH != main && ( $ENVIRONMENT == prod || $ACTION != plan ) ]]; then
+                          fail "Only SIT plan runs may select a branch other than main."
+                        fi
+
+                        case "$ACTION" in
+                          plan|apply) ;;
+                          state-list)
+                            if [[ -n $RESOURCE_ADDRESS ]]; then require_argument "$RESOURCE_ADDRESS" resource_address; fi
+                            ;;
+                          import)
+                            require_argument "$RESOURCE_ADDRESS" resource_address
+                            require_argument "$CLOUD_RESOURCE_ID" cloud_resource_id
+                            ;;
+                          state-remove) require_argument "$RESOURCE_ADDRESS" resource_address ;;
+                          force-unlock)
+                            [[ $LOCK_ID =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] ||
+                              fail "Provide the stale Terraform lock UUID."
+                            ;;
+                          *) fail "Unsupported action." ;;
+                        esac
+                        exit 0
+                      fi
+
+                      root="$(realpath "$repo/$STACK_DIR")"
+                      [[ $root == "$repo/"* && -d $root ]] || fail "Workspace folder must be inside the checkout."
+                      : "${STATE_BUCKET:?Set STATE_BUCKET in the IaCM workspace}"
+                      : "${STATE_REGION:?Set STATE_REGION in the IaCM workspace}"
+                      : "${AWS_ACCESS_KEY_ID:?Bind the workspace state access key}"
+                      : "${AWS_SECRET_ACCESS_KEY:?Bind the workspace state secret key}"
+                      export TF_DATA_DIR="$run_dir/terraform-data"
+
+                      tf() { terraform -chdir="$root" "$@"; }
+
+                      init() {
+                        tf init -input=false -no-color -lockfile=readonly \
+                          -backend-config="bucket=$STATE_BUCKET" \
+                          -backend-config="region=$STATE_REGION" \
+                          -backend-config="key=$WORKSPACE_ID/terraform.tfstate"
+                      }
+
+                      if [[ $operation == setup ]]; then
+                        printf 'Workspace %s, commit %s\n' "$WORKSPACE_ID" "$(git -C "$repo" rev-parse HEAD)"
+                        # The stack uses a local backend in source. Supply its pipeline backend for this checkout.
+                        (set -o noclobber; printf 'terraform {\n  backend "s3" {\n    encrypt = true\n    use_lockfile = true\n  }\n}\n' \
+                          > "$root/harness_iacm_backend.tf")
+                        init
+                        exit 0
+                      fi
+
+                      case "$operation" in
+                        plan)
+                          : "${VULTR_API_KEY:?Bind the workspace Vultr plan credential}"
+                          : "${TF_VAR_ssh_key_id:?Set the workspace ssh_key_id}"
+                          # The planning identity can read state. Apply takes a lock and rejects stale plans.
+                          tf plan -no-color -input=false -lock=false -out="$run_dir/approved.tfplan"
+                          ;;
+                        apply)
+                          : "${VULTR_API_KEY:?Bind the workspace Vultr apply credential}"
+                          : "${KONG_SSH_PRIVATE_KEY:?Bind the workspace Kong SSH private key}"
+                          test -s "$run_dir/approved.tfplan"
+                          eval "$(ssh-agent -s)" >/dev/null
+                          trap 'ssh-agent -k >/dev/null; rm -f -- "$run_dir/approved.tfplan"' EXIT
+                          printf '%s\n' "$KONG_SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+                          unset KONG_SSH_PRIVATE_KEY
+                          tf apply -no-color -input=false -lock-timeout=60s "$run_dir/approved.tfplan"
+                          tf output -raw kong_proxy_url
+                          printf '\n'
+                          ;;
+                        state-list)
+                          if [[ -n $RESOURCE_ADDRESS ]]; then tf state list "$RESOURCE_ADDRESS"; else tf state list; fi
+                          ;;
+                        preview-remove|state-remove)
+                          found="$(tf state list "$RESOURCE_ADDRESS")"
+                          [[ $found == "$RESOURCE_ADDRESS" ]] || fail "resource_address must identify exactly one state instance."
+                          if [[ $operation == preview-remove ]]; then
+                            tf state rm -dry-run -lock=false "$RESOURCE_ADDRESS"
+                          else
+                            tf state rm -lock-timeout=60s "$RESOURCE_ADDRESS"
+                          fi
+                          ;;
+                        import)
+                          : "${VULTR_API_KEY:?Bind the workspace Vultr plan credential for import}"
+                          : "${TF_VAR_ssh_key_id:?Set the workspace ssh_key_id}"
+                          tf import -input=false -no-color -lock-timeout=60s "$RESOURCE_ADDRESS" "$CLOUD_RESOURCE_ID"
+                          ;;
+                        force-unlock) tf force-unlock -force "$LOCK_ID" ;;
+                        *) fail "Unknown Terraform operation." ;;
+                      esac
+                      TERRAFORM_SCRIPT
+                      bash /harness/.iacm-run/terraform.sh prepare
+              - step:
+                  name: Checkout infrastructure
+                  identifier: checkout
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: <+workspace.gitConnectorRef>
+                    repoName: <+workspace.gitRepoName>
+                    cloneDirectory: /harness/infra
+                    build:
+                      type: branch
+                      spec:
+                        branch: <+pipeline.variables.branch>
+              - step:
+                  name: Initialize workspace backend
+                  identifier: init
+                  type: Run
+                  timeout: 10m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_READ_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_READ_SECRET_ACCESS_KEY>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh setup
+              - step:
+                  name: Plan infrastructure changes
+                  identifier: plan
+                  type: Run
+                  timeout: 10m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "plan" || <+pipeline.variables.action> == "apply"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_READ_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_READ_SECRET_ACCESS_KEY>
+                      VULTR_API_KEY: <+workspace.envVars.VULTR_PLAN_API_KEY>
+                      TF_VAR_ssh_key_id: <+workspace.variables.ssh_key_id>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh plan
+              - step:
+                  name: List state addresses
+                  identifier: list
+                  type: Run
+                  timeout: 10m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "state-list"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_READ_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_READ_SECRET_ACCESS_KEY>
+                      RESOURCE_ADDRESS: <+pipeline.variables.resource_address>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh state-list
+              - step:
+                  name: Preview state removal
+                  identifier: preview_remove
+                  type: Run
+                  timeout: 10m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "state-remove"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_READ_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_READ_SECRET_ACCESS_KEY>
+                      RESOURCE_ADDRESS: <+pipeline.variables.resource_address>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh preview-remove
+              - step:
+                  name: Approve Terraform plan
+                  identifier: approve_apply
+                  type: HarnessApproval
+                  timeout: 2h
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply"
+                  spec:
+                    approvalMessage: |-
+                      Review the plan and commit in this execution for <+workspace.identifier>.
+                    includePipelineExecutionHistory: true
+                    approvers:
+                      minimumCount: 1
+                      disallowPipelineExecutor: true
+                      userGroups:
+                        - account.iacm_deploy_approvers
+                    approverInputs: []
+              - step:
+                  name: Apply reviewed plan
+                  identifier: apply
+                  type: Run
+                  timeout: 30m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_WRITE_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_WRITE_SECRET_ACCESS_KEY>
+                      VULTR_API_KEY: <+workspace.envVars.VULTR_APPLY_API_KEY>
+                      KONG_SSH_PRIVATE_KEY: <+workspace.envVars.KONG_SSH_PRIVATE_KEY>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh apply
+              - step:
+                  name: Approve state administration
+                  identifier: approve_state_change
+                  type: HarnessApproval
+                  timeout: 2h
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "import" || <+pipeline.variables.action> == "state-remove" || <+pipeline.variables.action> == "force-unlock"
+                  spec:
+                    approvalMessage: |-
+                      Approve <+pipeline.variables.action> for <+workspace.identifier>.
+                      Resource address <+pipeline.variables.resource_address>
+                      Cloud resource ID <+pipeline.variables.cloud_resource_id>
+                      Lock ID <+pipeline.variables.lock_id>
+                      For state removal, review the dry run. For force unlock, confirm the run holding the lock has ended.
+                    includePipelineExecutionHistory: true
+                    approvers:
+                      minimumCount: 1
+                      disallowPipelineExecutor: true
+                      userGroups:
+                        - account.iacm_state_admins
+                    approverInputs: []
+              - step:
+                  name: Import existing resource
+                  identifier: import_resource
+                  type: Run
+                  timeout: 10m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "import"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_WRITE_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_WRITE_SECRET_ACCESS_KEY>
+                      VULTR_API_KEY: <+workspace.envVars.VULTR_PLAN_API_KEY>
+                      TF_VAR_ssh_key_id: <+workspace.variables.ssh_key_id>
+                      RESOURCE_ADDRESS: <+pipeline.variables.resource_address>
+                      CLOUD_RESOURCE_ID: <+pipeline.variables.cloud_resource_id>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh import
+              - step:
+                  name: Remove state address
+                  identifier: remove_state
+                  type: Run
+                  timeout: 10m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "state-remove"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_WRITE_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_WRITE_SECRET_ACCESS_KEY>
+                      RESOURCE_ADDRESS: <+pipeline.variables.resource_address>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh state-remove
+              - step:
+                  name: Release stale state lock
+                  identifier: force_unlock
+                  type: Run
+                  timeout: 10m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "force-unlock"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Bash
+                    envVariables:
+                      STACK_DIR: <+workspace.folderPath>
+                      WORKSPACE_ID: <+workspace.identifier>
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_WRITE_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_WRITE_SECRET_ACCESS_KEY>
+                      LOCK_ID: <+pipeline.variables.lock_id>
+                    command: |
+                      bash /harness/.iacm-run/terraform.sh force-unlock
