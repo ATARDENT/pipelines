@@ -27,6 +27,9 @@ pipeline.fetch("variables").each do |variable|
   if value.include?("<" + "+") || value.include?("$" + "{{")
     abort "Service CI inputs must resolve to literal values."
   end
+  if name == "serviceUuid" && !/\A[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/.match?(value)
+    abort "Service CI image UUID is missing or invalid."
+  end
   variable["value"] = value
 end
 

@@ -191,6 +191,16 @@ pipeline:
                       set -euo pipefail
                       SERVICE_COMMIT=$(git -C service-ci/source rev-parse HEAD)
                       export SERVICE_COMMIT
+                      read -r _registered serviceUuid < <(
+                          ruby service-ci/tools/harness/service-ci/scripts/service-index.rb lookup \
+                              service-ci/indexing/service.yaml \
+                              "$serviceRepository" "$SERVICE_COMMIT"
+                      )
+                      [[ "$serviceUuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] || {
+                          printf 'Could not compute a valid service image UUID.\n' >&2
+                          exit 1
+                      }
+                      export serviceUuid
                       VERIFICATION_PIPELINE=$(ruby service-ci/tools/harness/service-ci/scripts/render-verification.rb service-ci/source)
                       export VERIFICATION_PIPELINE
                     outputVariables:
@@ -211,7 +221,6 @@ pipeline:
                       submitNative: <+pipeline.variables.submitNative>
                       nativeQueueRepository: <+pipeline.variables.nativeQueueRepository>
                       nativeQueueBranch: <+pipeline.variables.nativeQueueBranch>
-                      serviceUuid: <+pipeline.stages.DiscoverDependencies.spec.execution.steps.CheckServiceRegistration.output.outputVariables.SERVICE_UUID>
     - stage:
         name: Verify and Package Service
         identifier: RunVerification
