@@ -7,7 +7,7 @@ steps:
     command: |
       echo "Generating random numbers..."
       for i in {1..100}; do
-        echo "Random number $i: $RANDOM"
+        echo "Random number $$i: $$RANDOM"
         sleep 1
       done
 
@@ -16,8 +16,8 @@ steps:
     depends_on: random-print-1
     command: |
       SLEEP_TIME=$(( (RANDOM % 120) + 1 ))
-      echo "Sleeping for $SLEEP_TIME seconds..."
-      sleep "$SLEEP_TIME"
+      echo "Sleeping for $$SLEEP_TIME seconds..."
+      sleep "$$SLEEP_TIME"
 
   - label: "Print Random Numbers 2"
     key: random-print-2
@@ -25,7 +25,7 @@ steps:
     command: |
       echo "Generating more random numbers..."
       for i in {1..100}; do
-        echo "Random number $i: $RANDOM"
+        echo "Random number $$i: $$RANDOM"
         sleep 2
       done
 
@@ -33,5 +33,5 @@ steps:
     depends_on: random-print-2
     command: |
       SLEEP_TIME=$(( (RANDOM % 120) + 5 ))
-      echo "Sleeping for $SLEEP_TIME seconds..."
-      sleep "$SLEEP_TIME"
+      echo "Sleeping for $$SLEEP_TIME seconds..."
+      sleep "$$SLEEP_TIME"

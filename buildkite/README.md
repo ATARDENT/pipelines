@@ -23,6 +23,10 @@ For a private repository, enable GitHub App token checkout on the queue so the
 agent can clone `ATARDENT/pipelines`. The steps loaded from this repository run
 in order, matching the former Harness `random_test_pipeline`.
 
+The agent interpolates variables when it uploads the YAML. Shell variables
+needed when a step runs use `$$` in `pipeline.yml`; Buildkite removes the extra
+`$` during upload. Keep that escaping if you edit the commands.
+
 Run a manual build first. Enable the GitHub push trigger in the pipeline's GitHub
 settings if pushes should start builds automatically; because this repository
 contains several pipelines, set the branch filter deliberately.
