@@ -858,7 +858,7 @@ pipeline:
                         timeout: 30m
                         spec:
                           connectorRef: dockerhubconnector
-                          image: alpine:3.22
+                          image: quay.io/skopeo/stable@sha256:f9421e65ce99891ec7fe99c529259d5a5eadb2b5174030bfba8d231d19759007
                           shell: Sh
                           envVariables:
                             SERVICE_REPO: <+pipeline.variables.serviceRepository>
@@ -870,7 +870,6 @@ pipeline:
                             : "${DOCKERHUB_USERNAME:?Set the Docker Hub username}"
                             : "${DOCKERHUB_TOKEN:?Create the serviceDockerHubPushToken Harness secret}"
                             test -s service-ci/service-image.tar
-                            apk add --no-cache skopeo
                             auth_dir=$(mktemp -d)
                             export REGISTRY_AUTH_FILE="$auth_dir/auth.json"
                             trap 'rm -rf "$auth_dir"' EXIT
