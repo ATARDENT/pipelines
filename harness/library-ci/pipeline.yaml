@@ -179,7 +179,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      python3 library-ci/tools-source/x/library-ci/scripts/library.py prepare
+                      python3 library-ci/tools-source/harness/library-ci/scripts/library.py prepare
               - parallel:
                   - step:
                       name: Provision Trivy database
@@ -211,7 +211,7 @@ pipeline:
                         command: |
                           set -eu
                           semgrep --version
-                          test -s library-ci/tools-source/x/library-ci/policy/semgrep.yaml
+                          test -s library-ci/tools-source/harness/library-ci/policy/semgrep.yaml
                   - step:
                       name: Install Qlty CLI
                       identifier: InstallQlty
@@ -223,7 +223,7 @@ pipeline:
                         shell: Bash
                         command: |
                           export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                          bash library-ci/tools-source/x/library-ci/scripts/install-qlty.sh
+                          bash library-ci/tools-source/harness/library-ci/scripts/install-qlty.sh
               - step:
                   name: Resolve Gradle dependency inventory
                   identifier: DependencyInventory
@@ -236,7 +236,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      bash library-ci/tools-source/x/library-ci/scripts/gradle-step.sh inventory
+                      bash library-ci/tools-source/harness/library-ci/scripts/gradle-step.sh inventory
               - step:
                   name: Validate scan inputs
                   identifier: ValidateInventory
@@ -249,7 +249,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      python3 library-ci/tools-source/x/library-ci/scripts/library.py verify-inventory
+                      python3 library-ci/tools-source/harness/library-ci/scripts/library.py verify-inventory
               - parallel:
                   - step:
                       name: Scan dependencies with Trivy
@@ -297,7 +297,7 @@ pipeline:
                           set --
                           if [ "$LIBRARY_QUALITY_STRICT" = true ]; then set -- --error; fi
                           semgrep scan --metrics off --disable-version-check --strict "$@" \
-                              --config ../tools-source/x/library-ci/policy/semgrep.yaml \
+                              --config ../tools-source/harness/library-ci/policy/semgrep.yaml \
                               --json-output ../reports/semgrep.json .
               - step:
                   name: Run Java checks and coverage
@@ -314,7 +314,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      bash library-ci/tools-source/x/library-ci/scripts/gradle-step.sh check
+                      bash library-ci/tools-source/harness/library-ci/scripts/gradle-step.sh check
                     reports:
                       type: JUnit
                       spec:
@@ -336,7 +336,7 @@ pipeline:
                       cd library-ci/source
                       if [[ ! -f .qlty/qlty.toml ]]; then
                           mkdir -p .qlty
-                          cp ../tools-source/x/library-ci/policy/qlty.toml .qlty/qlty.toml
+                          cp ../tools-source/harness/library-ci/policy/qlty.toml .qlty/qlty.toml
                       fi
                       export QLTY_TELEMETRY=off
                       args=(--all --no-fix --no-cache --no-progress)
@@ -358,7 +358,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      python3 library-ci/tools-source/x/library-ci/scripts/library.py release-sboms
+                      python3 library-ci/tools-source/harness/library-ci/scripts/library.py release-sboms
               - step:
                   name: Validate CycloneDX SBOMs
                   identifier: ValidateSBOM
@@ -393,7 +393,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      bash library-ci/tools-source/x/library-ci/scripts/gradle-step.sh build
+                      bash library-ci/tools-source/harness/library-ci/scripts/gradle-step.sh build
               - step:
                   name: Name the combined JAR and verify staged files
                   identifier: PrepareArtifacts
@@ -406,7 +406,7 @@ pipeline:
                     command: |
                       set -euo pipefail
                       export LIBRARY_CI_WORKSPACE="$PWD/library-ci"
-                      python3 library-ci/tools-source/x/library-ci/scripts/library.py package
+                      python3 library-ci/tools-source/harness/library-ci/scripts/library.py package
               - parallel:
                   - step:
                       name: Register library ID pending
@@ -460,7 +460,7 @@ pipeline:
                                     exit 1
                                 fi
                                 maven_repository="${GITLAB_MAVEN_BASE_URL%/}/api/v4/projects/$GITLAB_MAVEN_PROJECT_ID/packages/maven"
-                                java -cp '/usr/share/maven/lib/*' library-ci/publish-source/x/library-ci/scripts/Publish.java \
+                                java -cp '/usr/share/maven/lib/*' library-ci/publish-source/harness/library-ci/scripts/Publish.java \
                                     library-ci/staged-maven library-ci/publish.tsv "$maven_repository"
               - step:
                   name: Collect the CI artifact and available reports

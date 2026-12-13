@@ -88,7 +88,7 @@ Create the service image repository in the Docker Hub account or organization yo
 
 ```bash
 printf '%s' "$DOCKER_HUB_TOKEN" | docker login --username "$DOCKER_HUB_USERNAME" --password-stdin
-bash x/service-ci/scripts/release-image.sh "$IMAGE_TAR" "$COMMIT_SHA" \
+bash harness/service-ci/scripts/release-image.sh "$IMAGE_TAR" "$COMMIT_SHA" \
     "docker.io/$DOCKER_HUB_NAMESPACE/$IMAGE_REPOSITORY" "$RELEASE_TAG" "$GOLDEN_SBOM"
 ```
 
