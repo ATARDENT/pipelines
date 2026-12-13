@@ -34,6 +34,10 @@ service_uuid = ENV.fetch("serviceUuid")
 unless /\A[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/.match?(service_uuid)
   abort "Service CI image UUID is missing or invalid."
 end
+docker_hub_username = ENV.fetch("dockerHubUsername")
+unless /\A[a-z0-9][a-z0-9_-]*\z/.match?(docker_hub_username)
+  abort "Docker Hub username is missing or invalid."
+end
 
 workspace, verify_entry, package_entry = pipeline.fetch("stages")
 commit = ENV.fetch("SERVICE_COMMIT")
@@ -47,7 +51,8 @@ package_steps = package.dig("spec", "execution", "steps")
 package_jvm_steps = package_steps.find { |entry| entry.dig("stepGroup", "identifier") == "PackageJvm" }
                            .fetch("stepGroup").fetch("steps")
 publish = package_jvm_steps.find { |entry| entry.dig("step", "identifier") == "PublishJvmImage" }.fetch("step")
-publish.fetch("spec")["tags"] = ["s-#{service_uuid}"]
+publish.fetch("spec").fetch("envVariables")["SERVICE_UUID"] = service_uuid
+publish.fetch("spec").fetch("envVariables")["DOCKERHUB_USERNAME"] = docker_hub_username
 register = package_jvm_steps.find { |entry| entry.dig("step", "identifier") == "RegisterServiceImage" }.fetch("step")
 register.fetch("spec").fetch("envVariables")["SERVICE_UUID"] = service_uuid
 trivy_cache_script = File.read(File.expand_path("trivy-cache.sh", __dir__))

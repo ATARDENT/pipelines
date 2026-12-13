@@ -854,16 +854,33 @@ pipeline:
                     - step:
                         name: Publish scanned ARM64 image to Docker Hub
                         identifier: PublishJvmImage
-                        type: BuildAndPushDockerRegistry
+                        type: Run
                         timeout: 30m
                         spec:
                           connectorRef: dockerhubconnector
-                          repo: atardent/<+pipeline.variables.serviceRepository>
-                          tags:
-                            - SERVICE_IMAGE_TAG_PLACEHOLDER
+                          image: alpine:3.22
+                          shell: Sh
                           envVariables:
-                            PLUGIN_PUSH_ONLY: "true"
-                            PLUGIN_SOURCE_TAR_PATH: /harness/service-ci/service-image.tar
+                            SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                            SERVICE_UUID: SERVICE_UUID_PLACEHOLDER
+                            DOCKERHUB_USERNAME: DOCKERHUB_USERNAME_PLACEHOLDER
+                            DOCKERHUB_TOKEN: <+secrets.getValue("serviceDockerHubPushToken")>
+                          command: |
+                            set -eu
+                            : "${DOCKERHUB_USERNAME:?Set the Docker Hub username}"
+                            : "${DOCKERHUB_TOKEN:?Create the serviceDockerHubPushToken Harness secret}"
+                            test -s service-ci/service-image.tar
+                            apk add --no-cache skopeo
+                            auth_dir=$(mktemp -d)
+                            export REGISTRY_AUTH_FILE="$auth_dir/auth.json"
+                            trap 'rm -rf "$auth_dir"' EXIT
+                            printf '%s' "$DOCKERHUB_TOKEN" |
+                                skopeo login --authfile "$REGISTRY_AUTH_FILE" \
+                                    --username "$DOCKERHUB_USERNAME" --password-stdin docker.io
+                            unset DOCKERHUB_TOKEN
+                            skopeo copy --authfile "$REGISTRY_AUTH_FILE" \
+                                docker-archive:service-ci/service-image.tar \
+                                "docker://docker.io/atardent/$SERVICE_REPO:s-$SERVICE_UUID"
                     - step:
                         name: Checkout service registration index
                         identifier: CheckoutServiceIndex

@@ -44,6 +44,9 @@ pipeline:
     - name: buildJvmImage
       type: String
       value: <+input>.default(false).allowedValues(false,true)
+    - name: dockerHubUsername
+      type: String
+      value: <+input>.default(atardent)
     - name: submitNative
       type: String
       value: <+input>.default(false).allowedValues(false,true)
@@ -214,6 +217,7 @@ pipeline:
                       buildMode: <+pipeline.variables.buildMode>
                       nativeTestPreflight: <+pipeline.variables.nativeTestPreflight>
                       buildJvmImage: <+pipeline.variables.buildJvmImage>
+                      dockerHubUsername: <+pipeline.variables.dockerHubUsername>
                       uploadArtifacts: <+pipeline.variables.uploadArtifacts>
                       artifactConnector: <+pipeline.variables.artifactConnector>
                       artifactBucket: <+pipeline.variables.artifactBucket>
