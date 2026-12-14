@@ -23,6 +23,12 @@ optional apply. Plan and apply stay in that same generated stage so the saved
 plan and temporary SSH key remain in its shared workspace.
 This uses the same Dynamic stage capability as `service-ci`.
 
+The generated stage has a **Review plan summary** step. It shows counts and
+resource addresses grouped by create, update, replace, delete, and read. The
+full Terraform plan stays as a saved file for apply. The temporary JSON used
+for the summary is deleted after parsing because Terraform plan JSON can
+contain secret values. Run `action=plan` to review this step before applying.
+
 | Environment | Workspace | GitOps Terraform root | Target |
 | --- | --- | --- | --- |
 | `local` | `ministack` | `stacks/local/ministack` | MiniStack EKS-like experiment on this Mac |

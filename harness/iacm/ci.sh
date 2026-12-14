@@ -32,6 +32,7 @@ case "${SSH_KEY_SECRET:-}" in none|required) ;; *) echo 'Unsupported SSH key set
 case "${PROVIDER_KIND:-}" in ministack) ;; vultr) : "${VULTR_API_KEY:?Configure the Vultr API key secret}" ;; *) echo 'Unsupported provider kind' >&2; exit 2 ;; esac
 
 plan="$stage_workspace/$ENV-$WORKSPACE.tfplan"
+plan_json="$stage_workspace/$ENV-$WORKSPACE.plan.json"
 export TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_DATA_DIR="$stage_workspace/.terraform-$ENV-$WORKSPACE"
 tf() { terraform -chdir="$root" "$@"; }
@@ -100,12 +101,17 @@ BACKEND
       resource_name=$(printf '%s-%s' "$WORKSPACE" "$ENV" | tr '_' '-')
       set -- "-var=$PLAN_VAR_NAME=$resource_name"
     fi
-    if [ "$ACTION" = destroy ]; then
-      tf plan -destroy -input=false -no-color "$@" -out="$plan"
+    plan_log="$stage_workspace/$ENV-$WORKSPACE.plan.log"
+    if [ "$ACTION" = destroy ]; then set -- -destroy "$@"; fi
+    if tf plan -input=false -no-color "$@" -out="$plan" > "$plan_log" 2>&1; then
+      rm -f "$plan_log"
     else
-      tf plan -input=false -no-color "$@" -out="$plan"
+      cat "$plan_log" >&2
+      rm -f "$plan_log"
+      exit 1
     fi
-    tf show -no-color "$plan"
+    # The JSON contains sensitive values; never print or publish it.
+    tf show -json "$plan" > "$plan_json"
     ;;
   apply)
     [ "$ACTION" = apply ] || [ "$ACTION" = destroy ] || { echo 'Apply requires action=apply or destroy' >&2; exit 2; }

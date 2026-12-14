@@ -109,6 +109,9 @@ def main():
             plan_env["WORKSPACE_SSH_PRIVATE_KEY"] = secret(profile["ssh_key"])
     steps.append(run_step(f"Plan {env}/{workspace}", "plan", TERRAFORM_IMAGE,
                           "sh pipelines/harness/iacm/ci.sh plan", plan_env, "25m"))
+    steps.append(run_step("Review plan summary", "plan_summary", PYTHON_IMAGE,
+                          "python3 pipelines/harness/iacm/summarize-plan.py",
+                          {"ENV": env, "WORKSPACE": workspace}, "2m"))
     if action != "plan":
         steps.append(run_step(f"{action.title()} {env}/{workspace}", "apply", TERRAFORM_IMAGE,
                               "sh pipelines/harness/iacm/ci.sh apply",
