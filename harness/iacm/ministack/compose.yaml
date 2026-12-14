@@ -1,0 +1,11 @@
+services:
+  ministack:
+    image: ministackorg/ministack@sha256:6399e034469c01f0fe18149a79f0de2129dc1b2a40f59d42462ae2b85b2416f0
+    container_name: pipelines-ministack
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      MINISTACK_HOST: "127.0.0.1"
+      MINISTACK_REGION: "us-east-1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

@@ -1,0 +1,107 @@
+# Harness CI local runner on the Mac hosting MiniStack.
+# No Harness IaCM workspace or Harness CD Service is referenced.
+# Start the MiniStack emulator first; the pipeline creates its EKS-like cluster.
+pipeline:
+  name: MiniStack EKS via CI
+  identifier: ministack_eks_via_ci
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  allowStageExecutions: false
+  variables:
+    - name: action
+      type: String
+      value: <+input>.default(plan).allowedValues(plan,apply,destroy)
+  stages:
+    - stage:
+        name: Manage local EKS cluster
+        identifier: manage_local_eks
+        type: CI
+        timeout: 45m
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
+        spec:
+          cloneCodebase: false
+          platform:
+            os: MacOS
+            arch: Arm64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout IaC source
+                  identifier: checkout
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    cloneDirectory: /harness/pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+              - step:
+                  name: Ensure local state bucket
+                  identifier: bucket
+                  type: Run
+                  timeout: 5m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: amazon/aws-cli@sha256:7c55c4b0a46756763006bc78766dcbcbb30f1642f26a5ec73b31af255bff12bd
+                    shell: Sh
+                    envVariables:
+                      AWS_ACCESS_KEY_ID: test
+                      AWS_SECRET_ACCESS_KEY: test
+                      AWS_DEFAULT_REGION: us-east-1
+                    command: |-
+                      set -eu
+                      endpoint=http://host.docker.internal:4566
+                      bucket=pipelines-ministack-ci-state
+                      aws --endpoint-url="$endpoint" eks list-clusters >/dev/null
+                      if ! aws --endpoint-url="$endpoint" s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+                        aws --endpoint-url="$endpoint" s3api create-bucket --bucket "$bucket"
+                      fi
+              - step:
+                  name: Plan EKS-like cluster
+                  identifier: plan
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Sh
+                    envVariables:
+                      ACTION: <+pipeline.variables.action>
+                      TF_VAR_cluster_name: pipelines-ministack-ci-sit
+                      AWS_ACCESS_KEY_ID: test
+                      AWS_SECRET_ACCESS_KEY: test
+                    command: |-
+                      sh /harness/pipelines/harness/iacm/ministack/ci.sh plan
+              - step:
+                  name: Apply planned change
+                  identifier: apply
+                  type: Run
+                  timeout: 20m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply" || <+pipeline.variables.action> == "destroy"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Sh
+                    envVariables:
+                      ACTION: <+pipeline.variables.action>
+                      TF_VAR_cluster_name: pipelines-ministack-ci-sit
+                      AWS_ACCESS_KEY_ID: test
+                      AWS_SECRET_ACCESS_KEY: test
+                    command: |-
+                      sh /harness/pipelines/harness/iacm/ministack/ci.sh apply

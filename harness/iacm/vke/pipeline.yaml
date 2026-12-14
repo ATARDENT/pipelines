@@ -1,0 +1,147 @@
+# Create a Harness IaCM workspace vke_on_vultr_sit with this repository as Git
+# source and harness/iacm/vke/terraform as its folder. Bind workspace values
+# described in README.md before running. No Rancher Desktop context is used.
+pipeline:
+  name: VKE Infrastructure
+  identifier: vke_infrastructure
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  allowStageExecutions: false
+  variables:
+    - name: action
+      type: String
+      value: <+input>.default(plan).allowedValues(plan,apply)
+  stages:
+    - stage:
+        name: Provision VKE and Argo Rollouts
+        identifier: provision_vke
+        type: IACM
+        timeout: 3h
+        spec:
+          workspace: vke_on_vultr_sit
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Cloud
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout infrastructure
+                  identifier: checkout
+                  type: GitClone
+                  spec:
+                    connectorRef: <+workspace.gitConnectorRef>
+                    repoName: <+workspace.gitRepoName>
+                    cloneDirectory: /harness/infra
+                    build:
+                      type: branch
+                      spec:
+                        branch: main
+              - step:
+                  name: Plan VKE
+                  identifier: plan
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Sh
+                    envVariables:
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_WRITE_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_WRITE_SECRET_ACCESS_KEY>
+                      VULTR_API_KEY: <+workspace.envVars.VULTR_API_KEY>
+                      TF_VAR_cluster_label: <+workspace.variables.cluster_label>
+                      TF_VAR_region: <+workspace.variables.region>
+                      TF_VAR_kubernetes_version: <+workspace.variables.kubernetes_version>
+                      TF_VAR_node_plan: <+workspace.variables.node_plan>
+                      TF_VAR_node_quantity: <+workspace.variables.node_quantity>
+                    command: |-
+                      set -eu
+                      umask 077
+                      export TF_IN_AUTOMATION=1 TF_INPUT=0
+                      cd /harness/infra/harness/iacm/vke/terraform
+                      terraform init -input=false -no-color \
+                        -backend-config="bucket=$STATE_BUCKET" \
+                        -backend-config="region=$STATE_REGION" \
+                        -backend-config="key=vke_on_vultr_sit/terraform.tfstate"
+                      terraform plan -input=false -no-color -out=/harness/vke.tfplan
+                      terraform show -no-color /harness/vke.tfplan
+              - step:
+                  name: Approve VKE creation or changes
+                  identifier: approve
+                  type: HarnessApproval
+                  timeout: 2h
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply"
+                  spec:
+                    approvalMessage: Review the VKE Terraform plan in this execution, including cluster and node costs.
+                    includePipelineExecutionHistory: true
+                    approvers:
+                      minimumCount: 1
+                      disallowPipelineExecutor: true
+                      userGroups:
+                        - account.iacm_deploy_approvers
+                    approverInputs: []
+              - step:
+                  name: Apply VKE
+                  identifier: apply
+                  type: Run
+                  timeout: 1h
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: hashicorp/terraform:1.13.5
+                    shell: Sh
+                    envVariables:
+                      STATE_BUCKET: <+workspace.envVars.STATE_BUCKET>
+                      STATE_REGION: <+workspace.envVars.STATE_REGION>
+                      AWS_ACCESS_KEY_ID: <+workspace.envVars.STATE_WRITE_ACCESS_KEY_ID>
+                      AWS_SECRET_ACCESS_KEY: <+workspace.envVars.STATE_WRITE_SECRET_ACCESS_KEY>
+                      VULTR_API_KEY: <+workspace.envVars.VULTR_API_KEY>
+                      TF_VAR_cluster_label: <+workspace.variables.cluster_label>
+                      TF_VAR_region: <+workspace.variables.region>
+                      TF_VAR_kubernetes_version: <+workspace.variables.kubernetes_version>
+                      TF_VAR_node_plan: <+workspace.variables.node_plan>
+                      TF_VAR_node_quantity: <+workspace.variables.node_quantity>
+                    command: |-
+                      set -eu
+                      umask 077
+                      export TF_IN_AUTOMATION=1 TF_INPUT=0
+                      cd /harness/infra/harness/iacm/vke/terraform
+                      terraform init -input=false -no-color \
+                        -backend-config="bucket=$STATE_BUCKET" \
+                        -backend-config="region=$STATE_REGION" \
+                        -backend-config="key=vke_on_vultr_sit/terraform.tfstate"
+                      terraform apply -input=false -no-color /harness/vke.tfplan
+                      terraform output -raw kubeconfig_base64 | base64 -d > /harness/vke-kubeconfig
+                      chmod 600 /harness/vke-kubeconfig
+                      terraform output -raw cluster_id
+              - step:
+                  name: Install Argo Rollouts in VKE
+                  identifier: install_argo
+                  type: Run
+                  timeout: 20m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply"
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: alpine/helm:3.17.3
+                    shell: Sh
+                    command: |-
+                      set -eu
+                      export KUBECONFIG=/harness/vke-kubeconfig
+                      test -s "$KUBECONFIG"
+                      helm upgrade --install argo-rollouts argo-rollouts \
+                        --repo https://argoproj.github.io/argo-helm \
+                        --version 2.44.0 \
+                        --namespace argo-rollouts --create-namespace \
+                        --wait --atomic --timeout 15m
+                      rm -f "$KUBECONFIG" /harness/vke.tfplan

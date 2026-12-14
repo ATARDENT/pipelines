@@ -1,0 +1,5 @@
+.state/
+.terraform/
+.terraform.lock.hcl
+terraform.tfstate*
+ci_backend.tf

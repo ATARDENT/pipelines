@@ -1,0 +1,78 @@
+# Harness IaCM workspace: ministack_eks_local
+# Provisioner: OpenTofu; Git folder: harness/iacm/ministack
+# Runtime: a local Docker runner on the same Mac as MiniStack.
+# Start only the MiniStack emulator before running this pipeline.
+pipeline:
+  name: MiniStack EKS Local Infrastructure
+  identifier: ministack_eks_local_infrastructure
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  description: Create or remove a disposable EKS-like cluster through MiniStack.
+  allowStageExecutions: false
+  variables:
+    - name: action
+      type: String
+      value: <+input>.default(plan).allowedValues(plan,apply,destroy)
+  stages:
+    - stage:
+        name: Manage local EKS cluster
+        identifier: manage_local_eks
+        type: IACM
+        timeout: 45m
+        spec:
+          workspace: ministack_eks_local
+          platform:
+            os: Linux
+            arch: Amd64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Initialize OpenTofu
+                  identifier: init
+                  type: IACMOpenTofuPlugin
+                  timeout: 10m
+                  spec:
+                    command: init
+              - step:
+                  name: Plan cluster
+                  identifier: plan
+                  type: IACMOpenTofuPlugin
+                  timeout: 15m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "plan" || <+pipeline.variables.action> == "apply"
+                  spec:
+                    command: plan
+              - step:
+                  name: Create cluster
+                  identifier: apply
+                  type: IACMOpenTofuPlugin
+                  timeout: 20m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "apply"
+                  spec:
+                    command: apply
+              - step:
+                  name: Plan cluster removal
+                  identifier: plan_destroy
+                  type: IACMOpenTofuPlugin
+                  timeout: 15m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "destroy"
+                  spec:
+                    command: plan-destroy
+              - step:
+                  name: Remove cluster
+                  identifier: destroy
+                  type: IACMOpenTofuPlugin
+                  timeout: 20m
+                  when:
+                    stageStatus: Success
+                    condition: <+pipeline.variables.action> == "destroy"
+                  spec:
+                    command: destroy
