@@ -2,7 +2,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
-cluster=ministack-eks-000000000000-us-east-1-pipelines-ministack-sit
+cluster_name=${MINISTACK_CLUSTER_NAME:-pipelines-ministack-sit}
+cluster="ministack-eks-000000000000-us-east-1-$cluster_name"
+mkdir -p "$root/.state"
 archive=$(mktemp "$root/.state/image.XXXXXX")
 trap 'rm -f "$archive"' EXIT
 
