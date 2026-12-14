@@ -55,6 +55,20 @@ pipeline:
                       spec:
                         branch: feat/iacm
               - step:
+                  name: Initialize SHA-256 infrastructure checkout
+                  identifier: init_infrastructure_checkout
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |-
+                      set -euo pipefail
+                      git init --object-format=sha256 infras
+                      git -C infras remote add origin https://github.com/ATARDENT/infras.git
+                      test "$(git -C infras rev-parse --show-object-format)" = sha256
+              - step:
                   name: Checkout infrastructure GitOps source
                   identifier: checkout_infrastructure
                   type: GitClone

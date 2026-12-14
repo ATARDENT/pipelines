@@ -32,6 +32,8 @@ added alongside `vultr` later. The pipeline currently selects Vultr for both
 cloud environments.
 Both Git Clone steps read `feat/iacm` during this test. The
 `githubconnector` must be able to read both repositories.
+The `infras` repository uses SHA-256 Git objects, so the pipeline initializes
+its checkout with that object format before Harness GitClone fetches it.
 
 ## Local setup
 
