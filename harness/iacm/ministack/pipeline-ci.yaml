@@ -85,7 +85,7 @@ pipeline:
                       AWS_ACCESS_KEY_ID: test
                       AWS_SECRET_ACCESS_KEY: test
                     command: |-
-                      sh /harness/pipelines/harness/iacm/ministack/ci.sh plan
+                      sh /tmp/harness/pipelines/harness/iacm/ministack/ci.sh plan
               - step:
                   name: Apply planned change
                   identifier: apply
@@ -104,4 +104,4 @@ pipeline:
                       AWS_ACCESS_KEY_ID: test
                       AWS_SECRET_ACCESS_KEY: test
                     command: |-
-                      sh /harness/pipelines/harness/iacm/ministack/ci.sh apply
+                      sh /tmp/harness/pipelines/harness/iacm/ministack/ci.sh apply

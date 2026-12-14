@@ -14,10 +14,14 @@ in a MiniStack S3 bucket so later CI executions can plan or destroy the same
 cluster. Its cluster name is `pipelines-ministack-ci-sit`, separate from the
 standalone local test.
 
+On the macOS local runner, Harness mounts the CI workspace at `/tmp/harness`.
+The pipeline clones this repository into its `pipelines` subdirectory, where
+the Run steps find `ci.sh`.
+
 1. Configure a Harness local Docker runner on this Mac using the existing
    `macos-arm64` delegate selector, plus `githubconnector` and
-   `dockerhubconnector`. Push these files to the protected `main` branch used
-   by the Git connector.
+   `dockerhubconnector`. Push these files to the `feat/iacm` branch used by
+   this test pipeline's Git Clone step.
 2. Start the emulator with
    `docker compose -f harness/iacm/ministack/compose.yaml up -d`.
 3. Import `pipeline-ci.yaml` into Harness CI. Run `action=plan`, then
