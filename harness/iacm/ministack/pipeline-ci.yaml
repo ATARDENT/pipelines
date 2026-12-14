@@ -44,7 +44,7 @@ pipeline:
                   spec:
                     connectorRef: githubconnector
                     repoName: pipelines
-                    cloneDirectory: /harness/pipelines
+                    cloneDirectory: pipelines
                     build:
                       type: branch
                       spec:
