@@ -11,23 +11,35 @@ Import [pipeline-ci.yaml](pipeline-ci.yaml) into Harness. It uses the local
 
 The pipeline clones `pipelines` for the CI script and `ATARDENT/infras` for the
 Terraform roots and workspace profiles. It uses CI steps, not Harness IaCM
-workspaces. Each execution plans first. `apply` applies its saved plan;
-`destroy` makes and applies a destroy plan. State keys are
+workspaces. Each execution plans first. `apply` and `destroy` pause for a
+Harness approval after showing the plan summary, then apply the exact saved
+plan. `action=plan` stops after the summary. State keys are
 `<env>/<workspace>/terraform.tfstate`. Keep runs for the same environment and
 workspace serialized.
 
 The first CI stage renders a base64-encoded pipeline from
-`render-execution.py`. Harness's Dynamic stage then runs a single CI stage
-containing only the selected workspace's checkout, state setup, plan, and
-optional apply. Plan and apply stay in that same generated stage so the saved
-plan and temporary SSH key remain in its shared workspace.
+`render-execution.py`. Harness's Dynamic stage runs a selected plan CI stage.
+For `apply` and `destroy` it then runs an Approval stage and an apply CI stage.
 This uses the same Dynamic stage capability as `service-ci`.
 
-The generated stage has a **Review plan summary** step. It shows counts and
-resource addresses grouped by create, update, replace, delete, and read. The
-full Terraform plan stays as a saved file for apply. The temporary JSON used
-for the summary is deleted after parsing because Terraform plan JSON can
-contain secret values. Run `action=plan` to review this step before applying.
+The **Review plan summary** step uses
+[tf-summarize](https://github.com/dineshba/tf-summarize) v0.3.20 to show the
+resource changes. It installs the pinned Go module in the CI step. Terraform
+plan JSON is deleted after summarizing because it can contain secret values.
+The saved binary plan and an identity file are uploaded to the state bucket
+under `ci-plans/<execution ID>/`. The apply stage downloads them, verifies
+their SHA-256 digest and both repository revisions, and applies that plan.
+If either branch changes while approval is pending, the apply stage stops and
+a new plan is required. Temporary plan artifacts are deleted after a
+successful apply.
+
+For local MiniStack, the approval group is `account._account_all_users` and
+the pipeline executor can approve. For SIT and production, configure the
+`account.iacm_deploy_approvers` user group; the executor cannot approve.
+Approval expires after 24 hours. Configure the cloud state bucket with
+encryption, restricted access to `ci-plans/`, and a lifecycle rule to delete
+`ci-plans/` objects after two days. This removes artifacts left by rejected,
+timed-out, or failed executions. The saved plan contains sensitive values.
 
 | Environment | Workspace | GitOps Terraform root | Target |
 | --- | --- | --- | --- |
@@ -53,7 +65,8 @@ docker compose -f harness/iacm/local/ministack/compose.yaml up -d
 
 Run `env=local`, `workspace=ministack`, `action=plan`, then `apply`. Use the
 same environment and workspace with `action=destroy` to remove it. The CI
-step creates the MiniStack S3 state bucket if needed. Emulator data and its
+step creates the MiniStack S3 state bucket if needed. Approve the local apply
+or destroy in the execution view after reviewing the summary. Emulator data and its
 state disappear when the emulator data is removed.
 
 ## SIT and production state
@@ -62,7 +75,8 @@ Configure these Harness secrets in `Project_Shifu` before a cloud plan:
 
 - `iacmStateBucket`, `iacmStateRegion`, `iacmStateAccessKeyId`, and
   `iacmStateSecretAccessKey`: credentials for a versioned S3 state bucket.
-  Restrict access to the relevant state prefixes.
+  Allow upload and download under `ci-plans/` and restrict access to the
+  relevant state prefixes.
 - `vultrSitApiKey` and `vultrProdApiKey`: credentials for the corresponding
   Vultr environment.
 
@@ -90,7 +104,7 @@ plan              = "vc2-1c-2gb"
 firewall_group_id = "<firewall-group-id>"
 ```
 
-Review cloud plans before selecting `apply`: VKE and Kong create billable
+Review cloud plans before approving `apply`: VKE and Kong create billable
 resources. The production branch should be protected before using this for
 production changes. The existing [pipeline.yaml](pipeline.yaml) remains a
 separate Harness IaCM definition; do not use it to manage the same Terraform

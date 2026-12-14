@@ -37,24 +37,18 @@ export TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_DATA_DIR="$stage_workspace/.terraform-$ENV-$WORKSPACE"
 tf() { terraform -chdir="$root" "$@"; }
 if [ "$SSH_KEY_SECRET" = required ]; then
-  ssh_key="$stage_workspace/$ENV-$WORKSPACE.ssh-key"
-  if [ "${1:-}" = plan ]; then
-    : "${WORKSPACE_SSH_PRIVATE_KEY:?Configure the workspace SSH private key secret}"
-    printf '%s\n' "$WORKSPACE_SSH_PRIVATE_KEY" > "$ssh_key"
-    chmod 600 "$ssh_key"
-  else
-    [ -s "$ssh_key" ] || { echo "Workspace SSH key is missing: $ssh_key" >&2; exit 2; }
-    trap 'rm -f "$ssh_key"' EXIT
-  fi
+  : "${EXECUTION_ID:?The execution ID is required for the SSH key path}"
+  case "$EXECUTION_ID" in *[!a-zA-Z0-9_-]*|'') echo 'Invalid execution ID' >&2; exit 2 ;; esac
+  # A saved plan retains this path. Recreate it in the apply-stage container.
+  ssh_key="/tmp/harness-iacm-$EXECUTION_ID.ssh-key"
+  : "${WORKSPACE_SSH_PRIVATE_KEY:?Configure the workspace SSH private key secret}"
+  printf '%s\n' "$WORKSPACE_SSH_PRIVATE_KEY" > "$ssh_key"
+  chmod 600 "$ssh_key"
+  trap 'rm -f "$ssh_key"' EXIT
   export TF_VAR_ssh_private_key_path="$ssh_key"
 fi
 
-case "${1:-}" in
-  plan)
-    if [ "$VARIABLES_SECRET" = required ]; then
-      : "${WORKSPACE_TFVARS:?Configure the workspace Terraform variables secret}"
-      printf '%s\n' "$WORKSPACE_TFVARS" > "$root/runtime.auto.tfvars"
-    fi
+init_backend() {
     case "$BACKEND_KIND" in
       ministack)
         cat > "$root/ci_backend.tf" <<BACKEND
@@ -95,6 +89,15 @@ BACKEND
           -backend-config="key=$ENV/$WORKSPACE/terraform.tfstate"
         ;;
     esac
+}
+
+case "${1:-}" in
+  plan)
+    if [ "$VARIABLES_SECRET" = required ]; then
+      : "${WORKSPACE_TFVARS:?Configure the workspace Terraform variables secret}"
+      printf '%s\n' "$WORKSPACE_TFVARS" > "$root/runtime.auto.tfvars"
+    fi
+    init_backend
     set --
     if [ -n "${PLAN_VAR_NAME:-}" ]; then
       case "$PLAN_VAR_NAME" in [!a-z]*|*[!a-z0-9_]*) echo 'Invalid PLAN_VAR_NAME' >&2; exit 2 ;; esac
@@ -116,6 +119,7 @@ BACKEND
   apply)
     [ "$ACTION" = apply ] || [ "$ACTION" = destroy ] || { echo 'Apply requires action=apply or destroy' >&2; exit 2; }
     [ -s "$plan" ] || { echo "Saved plan is missing: $plan" >&2; exit 2; }
+    init_backend
     tf apply -input=false -no-color "$plan"
     if [ "$ACTION" != destroy ] && [ -n "${OUTPUT_NAME:-}" ]; then tf output "$OUTPUT_NAME"; fi
     ;;
