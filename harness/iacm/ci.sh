@@ -23,10 +23,10 @@ export TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_DATA_DIR="$stage_workspace/.terraform-$ENV-$WORKSPACE"
 
 if [ "$ENV" = local ]; then
-  root="$script_dir/local/ministack/terraform"
+  root="$stage_workspace/infras/stacks/local/ministack"
   cluster_var="cluster_name=$cluster_name"
 else
-  root="$script_dir/$ENV/vultr/terraform"
+  root="$stage_workspace/infras/stacks/$ENV/vultr/vke"
   cluster_var="cluster_label=$cluster_name"
   : "${STATE_BUCKET:?Configure the state bucket secret}"
   : "${STATE_REGION:?Configure the state region secret}"

@@ -4,6 +4,10 @@ Import [pipeline-ci.yaml](pipeline-ci.yaml) into Harness. It uses the local
 `macos-arm64` Docker runner for all three environments, so `local` can reach
 MiniStack on this Mac and `sit`/`prod` can call the Vultr API. It does not use a
 Harness IaCM workspace or consume an IaCM workspace entitlement.
+The pipeline clones this `pipelines` repository for orchestration and the
+`ATARDENT/infras` repository (the local `internal_scripts` checkout) for
+Terraform. Infrastructure changes belong in `infras/stacks/`; this repository
+contains no Terraform cluster roots.
 
 | Input | Meaning | Example |
 | --- | --- | --- |
@@ -19,13 +23,15 @@ apply or destroy for the same `env`/`workspace` at a time.
 
 ## Folder mapping
 
-- `local` → `local/ministack/terraform/`: MiniStack EKS-like cluster on this Mac.
-- `sit` → `sit/vultr/terraform/`: Vultr VKE cluster for SIT.
-- `prod` → `prod/vultr/terraform/`: Vultr VKE cluster for production.
+- `local` → `infras/stacks/local/ministack/`: MiniStack EKS-like cluster on this Mac.
+- `sit` → `infras/stacks/sit/vultr/vke/`: Vultr VKE cluster for SIT.
+- `prod` → `infras/stacks/prod/vultr/vke/`: Vultr VKE cluster for production.
 
 Each cloud environment has its own provider folder so another provider can be
 added alongside `vultr` later. The pipeline currently selects Vultr for both
 cloud environments.
+Both Git Clone steps read `feat/iacm` during this test. The
+`githubconnector` must be able to read both repositories.
 
 ## Local setup
 

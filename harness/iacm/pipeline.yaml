@@ -1,7 +1,8 @@
 # Harness prerequisites in default / Project_Shifu:
 # - IaCM workspace IDs kong_on_vultr_sit and kong_on_vultr_prod.
 #   Configure the Git connector, repository, and Terraform folder on each workspace.
-#   The current root is stacks/kong-on-vultr. Use each environment's own root when available.
+#   Use the ATARDENT/infras GitOps repository. The current Kong root is
+#   stacks/kong-on-vultr. Use each environment's own root when available.
 # - Workspace environment bindings:
 #   STATE_BUCKET and STATE_REGION for a versioned S3 bucket. The state key is
 #   <workspace identifier>/terraform.tfstate. Migrate existing state to that key first.

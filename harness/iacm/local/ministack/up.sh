@@ -2,7 +2,10 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
-tfroot="$root/terraform"
+pipelines_root=$(cd "$root/../../../.." && pwd)
+gitops_root=${INTERNAL_SCRIPTS_DIR:-"$pipelines_root/../internal_scripts"}
+tfroot="$gitops_root/stacks/local/ministack"
+[[ -f "$tfroot/main.tf" ]] || { echo "Missing Terraform root: $tfroot" >&2; exit 1; }
 state="$root/.state"
 mkdir -p "$state"
 if [[ -x "$state/bin/kubectl" ]]; then

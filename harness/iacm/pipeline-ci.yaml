@@ -55,6 +55,19 @@ pipeline:
                       spec:
                         branch: feat/iacm
               - step:
+                  name: Checkout infrastructure GitOps source
+                  identifier: checkout_infrastructure
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: infras
+                    cloneDirectory: infras
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
                   name: Ensure local state bucket
                   identifier: local_bucket
                   type: Run
