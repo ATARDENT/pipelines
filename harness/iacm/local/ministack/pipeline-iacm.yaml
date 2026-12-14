@@ -1,5 +1,5 @@
 # Harness IaCM workspace: ministack_eks_local
-# Provisioner: OpenTofu; Git folder: harness/iacm/ministack
+# Provisioner: OpenTofu; Git folder: harness/iacm/local/ministack/terraform
 # Runtime: a local Docker runner on the same Mac as MiniStack.
 # Start only the MiniStack emulator before running this pipeline.
 pipeline:

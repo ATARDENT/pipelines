@@ -7,9 +7,8 @@
   GitHub repository. See the [Buildkite setup guide](buildkite/README.md).
 - [`harness/service-cd/`](harness/service-cd/) contains a Kubernetes canary-then-rolling
   deployment pipeline and an explanation of the screenshot steps.
-- [`harness/iacm/vke/`](harness/iacm/vke/) provisions a fresh Vultr Kubernetes
-  Engine cluster and installs Argo Rollouts.
-- [`harness/iacm/ministack/`](harness/iacm/ministack/) contains a normal Harness
-  CI pipeline for a disposable EKS-like local cluster and Argo rollout tests.
+- [`harness/iacm/`](harness/iacm/) contains a CI Terraform pipeline with
+  `env`, `workspace`, and `action` inputs. `local/` targets MiniStack on this
+  Mac; `sit/vultr/` and `prod/vultr/` target Vultr VKE.
 - [`harness/service-cd/argo/`](harness/service-cd/argo/) contains the VKE
   `ms_trans_event_notif` rollout and its CI-stage deployment pipeline.

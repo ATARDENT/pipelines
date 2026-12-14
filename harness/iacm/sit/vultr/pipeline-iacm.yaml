@@ -1,5 +1,5 @@
 # Create a Harness IaCM workspace vke_on_vultr_sit with this repository as Git
-# source and harness/iacm/vke/terraform as its folder. Bind workspace values
+# source and harness/iacm/sit/vultr/terraform as its folder. Bind workspace values
 # described in README.md before running. No Rancher Desktop context is used.
 pipeline:
   name: VKE Infrastructure
@@ -38,7 +38,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: main
+                        branch: feat/iacm
               - step:
                   name: Plan VKE
                   identifier: plan
@@ -63,7 +63,7 @@ pipeline:
                       set -eu
                       umask 077
                       export TF_IN_AUTOMATION=1 TF_INPUT=0
-                      cd /harness/infra/harness/iacm/vke/terraform
+                      cd /harness/infra/harness/iacm/sit/vultr/terraform
                       terraform init -input=false -no-color \
                         -backend-config="bucket=$STATE_BUCKET" \
                         -backend-config="region=$STATE_REGION" \
@@ -114,7 +114,7 @@ pipeline:
                       set -eu
                       umask 077
                       export TF_IN_AUTOMATION=1 TF_INPUT=0
-                      cd /harness/infra/harness/iacm/vke/terraform
+                      cd /harness/infra/harness/iacm/sit/vultr/terraform
                       terraform init -input=false -no-color \
                         -backend-config="bucket=$STATE_BUCKET" \
                         -backend-config="region=$STATE_REGION" \

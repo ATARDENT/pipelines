@@ -1,0 +1,5 @@
+**/.terraform/
+**/.terraform.lock.hcl
+**/terraform.tfstate*
+**/ci_backend.tf
+**/runtime.auto.tfvars

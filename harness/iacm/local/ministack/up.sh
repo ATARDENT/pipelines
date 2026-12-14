@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
+tfroot="$root/terraform"
 state="$root/.state"
 mkdir -p "$state"
 if [[ -x "$state/bin/kubectl" ]]; then
@@ -23,13 +24,13 @@ for i in {1..60}; do
 done
 curl -fsS http://127.0.0.1:4566/_ministack/health >/dev/null
 
-if [[ ! -f "$root/terraform.tfstate" ]]; then
+if [[ ! -f "$tfroot/terraform.tfstate" ]]; then
   docker run --rm \
-    -v "$root:/work" -w /work \
+    -v "$tfroot:/work" -w /work \
     -e TF_IN_AUTOMATION=1 \
     hashicorp/terraform:1.13.5 init -input=false
   docker run --rm \
-    -v "$root:/work" -w /work \
+    -v "$tfroot:/work" -w /work \
     -e TF_IN_AUTOMATION=1 \
     hashicorp/terraform:1.13.5 apply -input=false -auto-approve
 fi
