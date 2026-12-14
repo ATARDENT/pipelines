@@ -14,9 +14,9 @@ in a MiniStack S3 bucket so later CI executions can plan or destroy the same
 cluster. Its cluster name is `pipelines-ministack-ci-sit`, separate from the
 standalone local test.
 
-On the macOS local runner, Harness mounts the CI workspace at `/tmp/harness`.
-The pipeline clones this repository into its `pipelines` subdirectory, where
-the Run steps find `ci.sh`.
+The local Docker runner mounts a run-specific CI workspace into every step.
+The pipeline clones this repository into its `pipelines` subdirectory and uses
+workspace-relative commands to run `ci.sh`.
 
 1. Configure a Harness local Docker runner on this Mac using the existing
    `macos-arm64` delegate selector, plus `githubconnector` and

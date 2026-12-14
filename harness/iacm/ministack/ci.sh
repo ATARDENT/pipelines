@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
 
-root=/tmp/harness/pipelines/harness/iacm/ministack
-plan=/tmp/harness/ministack.tfplan
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+workspace=$(CDPATH= cd -- "$root/../../../.." && pwd -P)
+plan=$workspace/ministack.tfplan
 export TF_IN_AUTOMATION=1 TF_INPUT=0
-export TF_DATA_DIR=/tmp/harness/.terraform-ministack-ci
+export TF_DATA_DIR=$workspace/.terraform-ministack-ci
 : "${AWS_ACCESS_KEY_ID:?}"
 : "${AWS_SECRET_ACCESS_KEY:?}"
 : "${TF_VAR_cluster_name:?}"
