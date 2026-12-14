@@ -8,6 +8,11 @@ or `destroy`. Terraform files are in `ATARDENT/infras` under
 state is kept in MiniStack
 S3 under `local/<workspace>/terraform.tfstate`.
 
+After the `ministack` cluster is active, run the same CI pipeline with
+`env=local`, `workspace=argo-rollouts`, and `action=apply`. That separate
+Terraform state installs the Argo Rollouts controller through Helm. Review
+its plan and approve the apply. Destroy `argo-rollouts` before `ministack`.
+
 Start the emulator before running the CI pipeline:
 
 ```sh

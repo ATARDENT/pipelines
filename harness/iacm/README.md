@@ -44,6 +44,7 @@ timed-out, or failed executions. The saved plan contains sensitive values.
 | Environment | Workspace | GitOps Terraform root | Target |
 | --- | --- | --- | --- |
 | `local` | `ministack` | `stacks/local/ministack` | MiniStack EKS-like experiment on this Mac |
+| `local` | `argo-rollouts` | `stacks/local/argo-rollouts` | Argo Rollouts controller on the MiniStack cluster |
 | `sit` / `prod` | `vke` | `stacks/<env>/vultr/vke` | Vultr VKE experiment |
 | `sit` / `prod` | `kong-on-vultr` | `stacks/kong-on-vultr` | Vultr VM with Kong gateway |
 
@@ -68,6 +69,12 @@ same environment and workspace with `action=destroy` to remove it. The CI
 step creates the MiniStack S3 state bucket if needed. Approve the local apply
 or destroy in the execution view after reviewing the summary. Emulator data and its
 state disappear when the emulator data is removed.
+
+Once the cluster is active, run `env=local`, `workspace=argo-rollouts`,
+`action=apply` to install the controller through a separate Terraform Helm
+release. The CI pipeline obtains a short-lived MiniStack Kubernetes token
+before plan and again after approval, so each stage connects to the existing
+cluster. Destroy `argo-rollouts` before destroying `ministack`.
 
 ## SIT and production state
 

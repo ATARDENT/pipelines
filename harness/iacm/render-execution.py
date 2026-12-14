@@ -15,6 +15,7 @@ GO_IMAGE = "golang:1.26.12-bookworm"
 # Secret IDs are bound here; Terraform root and backend settings live in infras.
 WORKSPACES = {
     ("local", "ministack"): {},
+    ("local", "argo-rollouts"): {},
     ("sit", "vke"): {"api_key": "vultrSitApiKey", "tfvars": "vultrSitTfvars"},
     ("prod", "vke"): {"api_key": "vultrProdApiKey", "tfvars": "vultrProdTfvars"},
     ("sit", "kong-on-vultr"): {
@@ -132,6 +133,10 @@ def main():
         plan_env["WORKSPACE_TFVARS"] = secret(profile["tfvars"])
         if "ssh_key" in profile:
             plan_env["WORKSPACE_SSH_PRIVATE_KEY"] = secret(profile["ssh_key"])
+    if (env, workspace) == ("local", "argo-rollouts"):
+        steps.append(run_step("Prepare MiniStack Kubernetes access", "kubeconfig", AWS_IMAGE,
+                              "sh pipelines/harness/iacm/ministack-kubeconfig.sh",
+                              {**inputs, **credentials}, "5m"))
     steps.append(run_step(f"Plan {env}/{workspace}", "plan", TERRAFORM_IMAGE,
                           "sh pipelines/harness/iacm/ci.sh plan", plan_env, "25m"))
     steps.append(run_step("Review plan summary", "plan_summary", GO_IMAGE,
@@ -176,6 +181,10 @@ def main():
         apply_steps.append(run_step("Verify approved plan", "verify_plan", PYTHON_IMAGE,
                                     "python3 pipelines/harness/iacm/plan-identity.py verify",
                                     inputs, "2m"))
+        if (env, workspace) == ("local", "argo-rollouts"):
+            apply_steps.append(run_step("Refresh MiniStack Kubernetes access", "kubeconfig", AWS_IMAGE,
+                                        "sh pipelines/harness/iacm/ministack-kubeconfig.sh",
+                                        artifact_env, "5m"))
         apply_env = {**inputs, **credentials}
         if "ssh_key" in profile:
             apply_env["WORKSPACE_SSH_PRIVATE_KEY"] = secret(profile["ssh_key"])

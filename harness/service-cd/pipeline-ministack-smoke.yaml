@@ -44,7 +44,7 @@ pipeline:
                       spec:
                         branch: feat/iacm
               - step:
-                  name: Install Argo and pause canary
+                  name: Pause NGINX canary
                   identifier: prepare
                   type: Run
                   timeout: 30m
@@ -54,7 +54,7 @@ pipeline:
                     shell: Sh
                     command: |-
                       set -eu
-                      apk add --no-cache aws-cli kubectl helm
+                      apk add --no-cache aws-cli kubectl
                       sh pipelines/harness/service-cd/argo/smoke/ci.sh prepare
     - stage:
         name: Approve canary

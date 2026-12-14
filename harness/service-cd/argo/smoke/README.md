@@ -25,10 +25,15 @@ deploy `ms_trans_event_notif` yet.
 
    This loads the Argo controller and NGINX test images into the MiniStack node.
 
-4. Import [pipeline-ministack-smoke.yaml](../../pipeline-ministack-smoke.yaml)
+4. Run the same infrastructure CI pipeline with `env=local`,
+   `workspace=argo-rollouts`, `action=apply`. Review the Helm release plan and
+   approve it. This Terraform workspace installs the Argo Rollouts controller
+   and CRDs into the cluster.
+
+5. Import [pipeline-ministack-smoke.yaml](../../pipeline-ministack-smoke.yaml)
    into Harness and run it. It uses the same local Docker runner and Git
-   connector as infrastructure CI. The first stage installs Argo Rollouts,
-   deploys `nginx:1.27-alpine`, updates to `nginx:1.28-alpine`, and stops at the
+   connector as infrastructure CI. The first stage deploys
+   `nginx:1.27-alpine`, updates to `nginx:1.28-alpine`, and stops at the
    canary pause. Review the rollout and pods in the first stage's logs. Approve
    the middle stage to promote, then wait for the final stage to report a
    Healthy rollout. No Harness CD Service or VKE kubeconfig secret is needed.

@@ -40,10 +40,7 @@ wait_phase() {
 
 case "${1:-}" in
   prepare)
-    helm upgrade --install argo-rollouts argo-rollouts \
-      --repo https://argoproj.github.io/argo-helm \
-      --version 2.44.0 --namespace argo-rollouts --create-namespace \
-      --wait --atomic --timeout 15m
+    kubectl get crd rollouts.argoproj.io >/dev/null
     kubectl delete namespace argo-smoke --ignore-not-found --wait=true
     kubectl apply -f "$script_dir/rollout.yaml"
     wait_phase Healthy
