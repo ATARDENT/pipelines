@@ -8,9 +8,9 @@
 - [`harness/service-cd/`](harness/service-cd/) contains a Kubernetes canary-then-rolling
   deployment pipeline and an explanation of the screenshot steps.
 - [`harness/iacm/`](harness/iacm/) contains a CI Terraform pipeline with
-  `env`, `workspace`, and `action` inputs. `local/` targets MiniStack on this
-  Mac; `sit/vultr/` and `prod/vultr/` target Vultr VKE. Terraform roots live
-  in the separate `ATARDENT/infras` GitOps repository (checked out locally as
-  `internal_scripts`).
+  `env`, `workspace`, and `action` inputs. GitOps workspace profiles in
+  `ATARDENT/infras` select the Terraform root for MiniStack, VKE, Kong, or
+  future infrastructure stacks. That repository is checked out locally as
+  `internal_scripts`.
 - [`harness/service-cd/argo/`](harness/service-cd/argo/) contains the VKE
   `ms_trans_event_notif` rollout and its CI-stage deployment pipeline.

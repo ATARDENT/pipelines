@@ -4,8 +4,9 @@ umask 077
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 stage_workspace=$(CDPATH= cd -- "$script_dir/../../.." && pwd -P)
+gitops_root=$(CDPATH= cd -- "$stage_workspace/infras" && pwd -P)
 : "${ENV:?Select local, sit, or prod}"
-: "${WORKSPACE:?Set a Terraform state namespace}"
+: "${WORKSPACE:?Select a GitOps workspace}"
 : "${ACTION:?Select plan, apply, or destroy}"
 : "${AWS_ACCESS_KEY_ID:?}"
 : "${AWS_SECRET_ACCESS_KEY:?}"
@@ -16,33 +17,50 @@ case "$WORKSPACE" in
 esac
 [ "${#WORKSPACE}" -le 40 ] || { echo 'workspace must be at most 40 characters' >&2; exit 2; }
 
-cluster_slug=$(printf '%s' "$WORKSPACE" | tr '_' '-')
-cluster_name="$cluster_slug-$ENV"
+profile="$gitops_root/workspaces/$ENV/$WORKSPACE.conf"
+[ -f "$profile" ] || { echo "No GitOps workspace profile: $ENV/$WORKSPACE" >&2; exit 2; }
+# Profiles are reviewed code from the infras repository, like their Terraform roots.
+. "$profile"
+: "${STACK_ROOT:?Workspace profile has no STACK_ROOT}"
+case "$STACK_ROOT" in stacks/*) ;; *) echo 'STACK_ROOT must be under stacks/' >&2; exit 2 ;; esac
+root=$(CDPATH= cd -- "$gitops_root/$STACK_ROOT" && pwd -P)
+case "$root/" in "$gitops_root/stacks/"*) ;; *) echo 'STACK_ROOT escapes the GitOps repository' >&2; exit 2 ;; esac
+[ -f "$root/main.tf" ] || { echo "Missing Terraform root: $root" >&2; exit 2; }
+case "${BACKEND_KIND:-}" in ministack|s3-configured|s3-generated) ;; *) echo 'Unsupported backend kind' >&2; exit 2 ;; esac
+case "${VARIABLES_SECRET:-}" in none|required) ;; *) echo 'Unsupported variables secret setting' >&2; exit 2 ;; esac
+case "${SSH_KEY_SECRET:-}" in none|required) ;; *) echo 'Unsupported SSH key setting' >&2; exit 2 ;; esac
+case "${PROVIDER_KIND:-}" in ministack) ;; vultr) : "${VULTR_API_KEY:?Configure the Vultr API key secret}" ;; *) echo 'Unsupported provider kind' >&2; exit 2 ;; esac
+
 plan="$stage_workspace/$ENV-$WORKSPACE.tfplan"
 export TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_DATA_DIR="$stage_workspace/.terraform-$ENV-$WORKSPACE"
-
-if [ "$ENV" = local ]; then
-  root="$stage_workspace/infras/stacks/local/ministack"
-  cluster_var="cluster_name=$cluster_name"
-else
-  root="$stage_workspace/infras/stacks/$ENV/vultr/vke"
-  cluster_var="cluster_label=$cluster_name"
-  : "${STATE_BUCKET:?Configure the state bucket secret}"
-  : "${STATE_REGION:?Configure the state region secret}"
-  : "${VULTR_API_KEY:?Configure the Vultr API key secret}"
-fi
-[ -f "$root/main.tf" ] || { echo "Missing Terraform root: $root" >&2; exit 2; }
 tf() { terraform -chdir="$root" "$@"; }
+if [ "$SSH_KEY_SECRET" = required ]; then
+  ssh_key="$stage_workspace/$ENV-$WORKSPACE.ssh-key"
+  if [ "${1:-}" = plan ]; then
+    : "${WORKSPACE_SSH_PRIVATE_KEY:?Configure the workspace SSH private key secret}"
+    printf '%s\n' "$WORKSPACE_SSH_PRIVATE_KEY" > "$ssh_key"
+    chmod 600 "$ssh_key"
+  else
+    [ -s "$ssh_key" ] || { echo "Workspace SSH key is missing: $ssh_key" >&2; exit 2; }
+    trap 'rm -f "$ssh_key"' EXIT
+  fi
+  export TF_VAR_ssh_private_key_path="$ssh_key"
+fi
 
 case "${1:-}" in
   plan)
-    if [ "$ENV" = local ]; then
-      cat > "$root/ci_backend.tf" <<BACKEND
+    if [ "$VARIABLES_SECRET" = required ]; then
+      : "${WORKSPACE_TFVARS:?Configure the workspace Terraform variables secret}"
+      printf '%s\n' "$WORKSPACE_TFVARS" > "$root/runtime.auto.tfvars"
+    fi
+    case "$BACKEND_KIND" in
+      ministack)
+        cat > "$root/ci_backend.tf" <<BACKEND
 terraform {
   backend "s3" {
     bucket                      = "pipelines-ministack-ci-state"
-    key                         = "local/$WORKSPACE/terraform.tfstate"
+    key                         = "$ENV/$WORKSPACE/terraform.tfstate"
     region                      = "us-east-1"
     endpoints                   = { s3 = "http://host.docker.internal:4566" }
     use_path_style              = true
@@ -55,19 +73,37 @@ terraform {
   }
 }
 BACKEND
-      tf init -input=false -no-color
-    else
-      : "${VULTR_TFVARS:?Configure the env-specific Vultr Terraform variables secret}"
-      printf '%s\n' "$VULTR_TFVARS" > "$root/runtime.auto.tfvars"
-      tf init -input=false -no-color \
-        -backend-config="bucket=$STATE_BUCKET" \
-        -backend-config="region=$STATE_REGION" \
-        -backend-config="key=$ENV/$WORKSPACE/terraform.tfstate"
+        tf init -input=false -no-color
+        ;;
+      s3-configured|s3-generated)
+        : "${STATE_BUCKET:?Configure the state bucket secret}"
+        : "${STATE_REGION:?Configure the state region secret}"
+        if [ "$BACKEND_KIND" = s3-generated ]; then
+          cat > "$root/ci_backend.tf" <<'BACKEND'
+terraform {
+  backend "s3" {
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+BACKEND
+        fi
+        tf init -input=false -no-color \
+          -backend-config="bucket=$STATE_BUCKET" \
+          -backend-config="region=$STATE_REGION" \
+          -backend-config="key=$ENV/$WORKSPACE/terraform.tfstate"
+        ;;
+    esac
+    set --
+    if [ -n "${PLAN_VAR_NAME:-}" ]; then
+      case "$PLAN_VAR_NAME" in [!a-z]*|*[!a-z0-9_]*) echo 'Invalid PLAN_VAR_NAME' >&2; exit 2 ;; esac
+      resource_name=$(printf '%s-%s' "$WORKSPACE" "$ENV" | tr '_' '-')
+      set -- "-var=$PLAN_VAR_NAME=$resource_name"
     fi
     if [ "$ACTION" = destroy ]; then
-      tf plan -destroy -input=false -no-color -var="$cluster_var" -out="$plan"
+      tf plan -destroy -input=false -no-color "$@" -out="$plan"
     else
-      tf plan -input=false -no-color -var="$cluster_var" -out="$plan"
+      tf plan -input=false -no-color "$@" -out="$plan"
     fi
     tf show -no-color "$plan"
     ;;
@@ -75,9 +111,7 @@ BACKEND
     [ "$ACTION" = apply ] || [ "$ACTION" = destroy ] || { echo 'Apply requires action=apply or destroy' >&2; exit 2; }
     [ -s "$plan" ] || { echo "Saved plan is missing: $plan" >&2; exit 2; }
     tf apply -input=false -no-color "$plan"
-    if [ "$ACTION" != destroy ]; then
-      if [ "$ENV" = local ]; then tf output cluster_name; else tf output cluster_id; fi
-    fi
+    if [ "$ACTION" != destroy ] && [ -n "${OUTPUT_NAME:-}" ]; then tf output "$OUTPUT_NAME"; fi
     ;;
   *) echo 'Usage: ci.sh plan|apply' >&2; exit 2 ;;
 esac
