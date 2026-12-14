@@ -1,7 +1,7 @@
-# CI-only Terraform pipeline. workspace selects a GitOps stack and its state namespace.
+# Dynamic CI pipeline: render only the operation selected by env/workspace/action.
 pipeline:
   name: Infrastructure Operations via CI
-  # Retain the existing Harness identifier so imported pipeline updates in place.
+  # Retain this identifier to update the pipeline already imported in Harness.
   identifier: ministack_eks_via_ci
   projectIdentifier: Project_Shifu
   orgIdentifier: default
@@ -18,10 +18,10 @@ pipeline:
       value: <+input>.default(plan).allowedValues(plan,apply,destroy)
   stages:
     - stage:
-        name: Manage infrastructure workspace
-        identifier: manage_cluster
+        name: Prepare infrastructure execution
+        identifier: prepare_infrastructure
         type: CI
-        timeout: 3h
+        timeout: 10m
         delegateSelectors:
           - macos-arm64
         variables:
@@ -42,8 +42,8 @@ pipeline:
           execution:
             steps:
               - step:
-                  name: Checkout IaC source
-                  identifier: checkout
+                  name: Checkout pipeline renderer
+                  identifier: checkout_renderer
                   type: GitClone
                   timeout: 5m
                   spec:
@@ -55,35 +55,8 @@ pipeline:
                       spec:
                         branch: feat/iacm
               - step:
-                  name: Initialize SHA-256 infrastructure checkout
-                  identifier: init_infrastructure_checkout
-                  type: Run
-                  timeout: 2m
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
-                    shell: Bash
-                    command: |-
-                      set -euo pipefail
-                      git init --object-format=sha256 infras
-                      git -C infras remote add origin https://github.com/ATARDENT/infras.git
-                      test "$(git -C infras rev-parse --show-object-format)" = sha256
-              - step:
-                  name: Checkout infrastructure GitOps source
-                  identifier: checkout_infrastructure
-                  type: GitClone
-                  timeout: 5m
-                  spec:
-                    connectorRef: githubconnector
-                    repoName: infras
-                    cloneDirectory: infras
-                    build:
-                      type: branch
-                      spec:
-                        branch: feat/iacm
-              - step:
-                  name: Validate GitOps workspace
-                  identifier: validate_workspace
+                  name: Render selected workspace
+                  identifier: render_workspace
                   type: Run
                   timeout: 2m
                   spec:
@@ -93,210 +66,16 @@ pipeline:
                     envVariables:
                       ENV: <+pipeline.variables.env>
                       WORKSPACE: <+pipeline.variables.workspace>
+                      ACTION: <+pipeline.variables.action>
                     command: |-
                       set -euo pipefail
-                      case "$ENV/$WORKSPACE" in
-                        local/ministack|sit/vke|prod/vke|sit/kong-on-vultr|prod/kong-on-vultr) ;;
-                        *) printf 'Unsupported GitOps workspace: %s/%s\n' "$ENV" "$WORKSPACE" >&2; exit 2 ;;
-                      esac
-                      test -f "infras/workspaces/$ENV/$WORKSPACE.conf"
-              - step:
-                  name: Ensure MiniStack state bucket
-                  identifier: local_bucket
-                  type: Run
-                  timeout: 5m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "local" && <+pipeline.variables.workspace> == "ministack"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: amazon/aws-cli@sha256:7c55c4b0a46756763006bc78766dcbcbb30f1642f26a5ec73b31af255bff12bd
-                    shell: Sh
-                    envVariables:
-                      AWS_ACCESS_KEY_ID: test
-                      AWS_SECRET_ACCESS_KEY: test
-                      AWS_DEFAULT_REGION: us-east-1
-                    command: |-
-                      set -eu
-                      endpoint=http://host.docker.internal:4566
-                      bucket=pipelines-ministack-ci-state
-                      aws --endpoint-url="$endpoint" eks list-clusters >/dev/null
-                      if ! aws --endpoint-url="$endpoint" s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
-                        aws --endpoint-url="$endpoint" s3api create-bucket --bucket "$bucket"
-                      fi
-              - step:
-                  name: Plan local infrastructure
-                  identifier: local_plan
-                  type: Run
-                  timeout: 20m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "local"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      AWS_ACCESS_KEY_ID: test
-                      AWS_SECRET_ACCESS_KEY: test
-                    command: sh pipelines/harness/iacm/ci.sh plan
-              - step:
-                  name: Plan SIT VKE
-                  identifier: sit_plan
-                  type: Run
-                  timeout: 25m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "sit" && <+pipeline.variables.workspace> == "vke"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      STATE_BUCKET: <+secrets.getValue("iacmStateBucket")>
-                      STATE_REGION: <+secrets.getValue("iacmStateRegion")>
-                      AWS_ACCESS_KEY_ID: <+secrets.getValue("iacmStateAccessKeyId")>
-                      AWS_SECRET_ACCESS_KEY: <+secrets.getValue("iacmStateSecretAccessKey")>
-                      VULTR_API_KEY: <+secrets.getValue("vultrSitApiKey")>
-                      WORKSPACE_TFVARS: <+secrets.getValue("vultrSitTfvars")>
-                    command: sh pipelines/harness/iacm/ci.sh plan
-              - step:
-                  name: Plan SIT Kong
-                  identifier: sit_kong_plan
-                  type: Run
-                  timeout: 25m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "sit" && <+pipeline.variables.workspace> == "kong-on-vultr"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      STATE_BUCKET: <+secrets.getValue("iacmStateBucket")>
-                      STATE_REGION: <+secrets.getValue("iacmStateRegion")>
-                      AWS_ACCESS_KEY_ID: <+secrets.getValue("iacmStateAccessKeyId")>
-                      AWS_SECRET_ACCESS_KEY: <+secrets.getValue("iacmStateSecretAccessKey")>
-                      VULTR_API_KEY: <+secrets.getValue("vultrSitApiKey")>
-                      WORKSPACE_TFVARS: <+secrets.getValue("kongSitTfvars")>
-                      WORKSPACE_SSH_PRIVATE_KEY: <+secrets.getValue("kongSitSshPrivateKey")>
-                    command: sh pipelines/harness/iacm/ci.sh plan
-              - step:
-                  name: Plan production VKE
-                  identifier: prod_plan
-                  type: Run
-                  timeout: 25m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "prod" && <+pipeline.variables.workspace> == "vke"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      STATE_BUCKET: <+secrets.getValue("iacmStateBucket")>
-                      STATE_REGION: <+secrets.getValue("iacmStateRegion")>
-                      AWS_ACCESS_KEY_ID: <+secrets.getValue("iacmStateAccessKeyId")>
-                      AWS_SECRET_ACCESS_KEY: <+secrets.getValue("iacmStateSecretAccessKey")>
-                      VULTR_API_KEY: <+secrets.getValue("vultrProdApiKey")>
-                      WORKSPACE_TFVARS: <+secrets.getValue("vultrProdTfvars")>
-                    command: sh pipelines/harness/iacm/ci.sh plan
-              - step:
-                  name: Plan production Kong
-                  identifier: prod_kong_plan
-                  type: Run
-                  timeout: 25m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "prod" && <+pipeline.variables.workspace> == "kong-on-vultr"
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      STATE_BUCKET: <+secrets.getValue("iacmStateBucket")>
-                      STATE_REGION: <+secrets.getValue("iacmStateRegion")>
-                      AWS_ACCESS_KEY_ID: <+secrets.getValue("iacmStateAccessKeyId")>
-                      AWS_SECRET_ACCESS_KEY: <+secrets.getValue("iacmStateSecretAccessKey")>
-                      VULTR_API_KEY: <+secrets.getValue("vultrProdApiKey")>
-                      WORKSPACE_TFVARS: <+secrets.getValue("kongProdTfvars")>
-                      WORKSPACE_SSH_PRIVATE_KEY: <+secrets.getValue("kongProdSshPrivateKey")>
-                    command: sh pipelines/harness/iacm/ci.sh plan
-              - step:
-                  name: Apply local plan
-                  identifier: local_apply
-                  type: Run
-                  timeout: 25m
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "local" && (<+pipeline.variables.action> == "apply" || <+pipeline.variables.action> == "destroy")
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      AWS_ACCESS_KEY_ID: test
-                      AWS_SECRET_ACCESS_KEY: test
-                    command: sh pipelines/harness/iacm/ci.sh apply
-              - step:
-                  name: Apply SIT plan
-                  identifier: sit_apply
-                  type: Run
-                  timeout: 1h
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "sit" && (<+pipeline.variables.action> == "apply" || <+pipeline.variables.action> == "destroy")
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      STATE_BUCKET: <+secrets.getValue("iacmStateBucket")>
-                      STATE_REGION: <+secrets.getValue("iacmStateRegion")>
-                      AWS_ACCESS_KEY_ID: <+secrets.getValue("iacmStateAccessKeyId")>
-                      AWS_SECRET_ACCESS_KEY: <+secrets.getValue("iacmStateSecretAccessKey")>
-                      VULTR_API_KEY: <+secrets.getValue("vultrSitApiKey")>
-                    command: sh pipelines/harness/iacm/ci.sh apply
-              - step:
-                  name: Apply production plan
-                  identifier: prod_apply
-                  type: Run
-                  timeout: 1h
-                  when:
-                    stageStatus: Success
-                    condition: <+pipeline.variables.env> == "prod" && (<+pipeline.variables.action> == "apply" || <+pipeline.variables.action> == "destroy")
-                  spec:
-                    connectorRef: dockerhubconnector
-                    image: hashicorp/terraform:1.13.5
-                    shell: Sh
-                    envVariables:
-                      ENV: <+pipeline.variables.env>
-                      WORKSPACE: <+pipeline.variables.workspace>
-                      ACTION: <+pipeline.variables.action>
-                      STATE_BUCKET: <+secrets.getValue("iacmStateBucket")>
-                      STATE_REGION: <+secrets.getValue("iacmStateRegion")>
-                      AWS_ACCESS_KEY_ID: <+secrets.getValue("iacmStateAccessKeyId")>
-                      AWS_SECRET_ACCESS_KEY: <+secrets.getValue("iacmStateSecretAccessKey")>
-                      VULTR_API_KEY: <+secrets.getValue("vultrProdApiKey")>
-                    command: sh pipelines/harness/iacm/ci.sh apply
+                      DYNAMIC_PIPELINE=$(python3 pipelines/harness/iacm/render-execution.py)
+                      export DYNAMIC_PIPELINE
+                    outputVariables:
+                      - name: DYNAMIC_PIPELINE
+    - stage:
+        name: Execute selected workspace
+        identifier: execute_workspace
+        type: Dynamic
+        spec:
+          source: <+pipeline.stages.prepare_infrastructure.spec.execution.steps.render_workspace.output.outputVariables.DYNAMIC_PIPELINE>

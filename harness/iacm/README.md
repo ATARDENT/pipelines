@@ -16,6 +16,13 @@ workspaces. Each execution plans first. `apply` applies its saved plan;
 `<env>/<workspace>/terraform.tfstate`. Keep runs for the same environment and
 workspace serialized.
 
+The first CI stage renders a base64-encoded pipeline from
+`render-execution.py`. Harness's Dynamic stage then runs a single CI stage
+containing only the selected workspace's checkout, state setup, plan, and
+optional apply. Plan and apply stay in that same generated stage so the saved
+plan and temporary SSH key remain in its shared workspace.
+This uses the same Dynamic stage capability as `service-ci`.
+
 | Environment | Workspace | GitOps Terraform root | Target |
 | --- | --- | --- | --- |
 | `local` | `ministack` | `stacks/local/ministack` | MiniStack EKS-like experiment on this Mac |
