@@ -29,21 +29,23 @@ case "$root/" in "$gitops_root/stacks/"*) ;; *) echo 'STACK_ROOT escapes the Git
 case "${BACKEND_KIND:-}" in ministack|s3-configured|s3-generated) ;; *) echo 'Unsupported backend kind' >&2; exit 2 ;; esac
 case "${VARIABLES_SECRET:-}" in none|required) ;; *) echo 'Unsupported variables secret setting' >&2; exit 2 ;; esac
 case "${SSH_KEY_SECRET:-}" in none|required) ;; *) echo 'Unsupported SSH key setting' >&2; exit 2 ;; esac
-case "${PROVIDER_KIND:-}" in ministack) ;; ministack-helm) ;; vultr) : "${VULTR_API_KEY:?Configure the Vultr API key secret}" ;; *) echo 'Unsupported provider kind' >&2; exit 2 ;; esac
 
 plan="$stage_workspace/$ENV-$WORKSPACE.tfplan"
 plan_json="$stage_workspace/$ENV-$WORKSPACE.plan.json"
 export TF_IN_AUTOMATION=1 TF_INPUT=0
 export TF_DATA_DIR="$stage_workspace/.terraform-$ENV-$WORKSPACE"
 tf() { terraform -chdir="$root" "$@"; }
-if [ "$PROVIDER_KIND" = ministack-helm ]; then
-  source_config="$stage_workspace/$ENV-$WORKSPACE.kubeconfig"
-  [ -s "$source_config" ] || { echo 'MiniStack kubeconfig is missing' >&2; exit 2; }
-  # The provider reads the same path in both the plan and apply containers.
-  cp "$source_config" /tmp/harness-iacm-ministack-kubeconfig
-  chmod 600 /tmp/harness-iacm-ministack-kubeconfig
+if [ -n "${PREPARED_FILE:-}" ]; then
+  case "$PREPARED_FILE" in *[!a-zA-Z0-9_.-]*|'') echo 'Invalid prepared file name' >&2; exit 2 ;; esac
+  case "${PREPARED_TARGET:-}" in /tmp/harness-iacm-*) ;; *) echo 'Invalid prepared target path' >&2; exit 2 ;; esac
+  case "$PREPARED_TARGET" in *[!a-zA-Z0-9_./-]*) echo 'Invalid prepared target path' >&2; exit 2 ;; esac
+  source_config="$stage_workspace/$PREPARED_FILE"
+  [ -s "$source_config" ] || { echo "Prepared file is missing: $PREPARED_FILE" >&2; exit 2; }
+  # Plan and apply run in different containers, so recreate the provider path.
+  cp "$source_config" "$PREPARED_TARGET"
+  chmod 600 "$PREPARED_TARGET"
   rm -f "$source_config"
-  trap 'rm -f /tmp/harness-iacm-ministack-kubeconfig' EXIT
+  trap 'rm -f "$PREPARED_TARGET"' EXIT
 fi
 if [ "$SSH_KEY_SECRET" = required ]; then
   : "${EXECUTION_ID:?The execution ID is required for the SSH key path}"

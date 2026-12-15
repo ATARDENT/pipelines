@@ -4,7 +4,9 @@
 import base64
 import json
 import os
+from pathlib import Path
 import re
+import shlex
 import sys
 
 PYTHON_IMAGE = "python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6"
@@ -12,23 +14,43 @@ TERRAFORM_IMAGE = "hashicorp/terraform:1.13.5"
 AWS_IMAGE = "amazon/aws-cli@sha256:7c55c4b0a46756763006bc78766dcbcbb30f1642f26a5ec73b31af255bff12bd"
 GO_IMAGE = "golang:1.26.12-bookworm"
 
-# Secret IDs are bound here; Terraform root and backend settings live in infras.
-WORKSPACES = {
-    ("local", "ministack"): {},
-    ("local", "argo-rollouts"): {},
-    ("sit", "vke"): {"api_key": "vultrSitApiKey", "tfvars": "vultrSitTfvars"},
-    ("prod", "vke"): {"api_key": "vultrProdApiKey", "tfvars": "vultrProdTfvars"},
-    ("sit", "kong-on-vultr"): {
-        "api_key": "vultrSitApiKey",
-        "tfvars": "kongSitTfvars",
-        "ssh_key": "kongSitSshPrivateKey",
-    },
-    ("prod", "kong-on-vultr"): {
-        "api_key": "vultrProdApiKey",
-        "tfvars": "kongProdTfvars",
-        "ssh_key": "kongProdSshPrivateKey",
-    },
-}
+def load_profile(env, workspace):
+    path = Path("infras/workspaces") / env / f"{workspace}.conf"
+    if not path.is_file():
+        raise ValueError(f"No GitOps workspace profile: {env}/{workspace}")
+    profile = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:@-]+)", line)
+        if not match:
+            raise ValueError(f"Invalid profile entry in {path}: {line}")
+        key, value = match.groups()
+        if key in profile:
+            raise ValueError(f"Duplicate profile entry: {key}")
+        profile[key] = value
+    if not profile.get("STACK_ROOT", "").startswith("stacks/"):
+        raise ValueError("Workspace profile must select a Terraform stack")
+    root = (Path("infras") / profile["STACK_ROOT"]).resolve()
+    if not root.is_relative_to(Path("infras/stacks").resolve()) or not (root / "main.tf").is_file():
+        raise ValueError("Workspace profile selects an invalid Terraform stack")
+    return profile
+
+
+def profile_secrets(profile):
+    result = {}
+    for key, identifier in profile.items():
+        if key.startswith("SECRET_"):
+            env_name = key.removeprefix("SECRET_")
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", env_name):
+                raise ValueError(f"Invalid secret environment variable: {key}")
+            result[env_name] = secret(identifier)
+    if profile.get("VARIABLES_SECRET") == "required" and "WORKSPACE_TFVARS" not in result:
+        raise ValueError("Workspace profile needs SECRET_WORKSPACE_TFVARS")
+    if profile.get("SSH_KEY_SECRET") == "required" and "WORKSPACE_SSH_PRIVATE_KEY" not in result:
+        raise ValueError("Workspace profile needs SECRET_WORKSPACE_SSH_PRIVATE_KEY")
+    return result
 
 
 def secret(identifier):
@@ -97,11 +119,10 @@ def main():
         raise ValueError("Invalid environment or workspace")
     if action not in ("plan", "apply", "destroy"):
         raise ValueError("Invalid action")
-    profile = WORKSPACES.get((env, workspace))
-    if profile is None:
-        raise ValueError(f"Unsupported GitOps workspace: {env}/{workspace}")
     if "<+" in env + workspace + action or "${{" in env + workspace + action:
         raise ValueError("Inputs must resolve before rendering")
+    profile = load_profile(env, workspace)
+    bound_secrets = profile_secrets(profile)
 
     steps = checkout_steps()
 
@@ -123,20 +144,22 @@ def main():
             "AWS_DEFAULT_REGION": secret("iacmStateRegion"),
             "AWS_ACCESS_KEY_ID": secret("iacmStateAccessKeyId"),
             "AWS_SECRET_ACCESS_KEY": secret("iacmStateSecretAccessKey"),
-            "VULTR_API_KEY": secret(profile["api_key"]),
         }
 
     inputs = {"ENV": env, "WORKSPACE": workspace, "ACTION": action,
               "EXECUTION_ID": "<+pipeline.executionId>"}
-    plan_env = {**inputs, **credentials}
-    if env != "local":
-        plan_env["WORKSPACE_TFVARS"] = secret(profile["tfvars"])
-        if "ssh_key" in profile:
-            plan_env["WORKSPACE_SSH_PRIVATE_KEY"] = secret(profile["ssh_key"])
-    if (env, workspace) == ("local", "argo-rollouts"):
-        steps.append(run_step("Prepare MiniStack Kubernetes access", "kubeconfig", AWS_IMAGE,
-                              "sh pipelines/harness/iacm/ministack-kubeconfig.sh",
-                              {**inputs, **credentials}, "5m"))
+    plan_env = {**inputs, **credentials, **bound_secrets}
+    prepare_script = profile.get("PREPARE_SCRIPT")
+    prepare_image = profile.get("PREPARE_IMAGE")
+    if bool(prepare_script) != bool(prepare_image):
+        raise ValueError("PREPARE_SCRIPT and PREPARE_IMAGE must be set together")
+    if prepare_script:
+        script_path = (Path("infras") / prepare_script).resolve()
+        if not script_path.is_relative_to(Path("infras").resolve()) or not script_path.is_file():
+            raise ValueError("PREPARE_SCRIPT must exist in the GitOps repository")
+        prepare_command = "sh " + shlex.quote(f"infras/{prepare_script}")
+        steps.append(run_step("Prepare workspace access", "prepare_access", prepare_image,
+                              prepare_command, plan_env, "5m"))
     steps.append(run_step(f"Plan {env}/{workspace}", "plan", TERRAFORM_IMAGE,
                           "sh pipelines/harness/iacm/ci.sh plan", plan_env, "25m"))
     steps.append(run_step("Review plan summary", "plan_summary", GO_IMAGE,
@@ -181,13 +204,10 @@ def main():
         apply_steps.append(run_step("Verify approved plan", "verify_plan", PYTHON_IMAGE,
                                     "python3 pipelines/harness/iacm/plan-identity.py verify",
                                     inputs, "2m"))
-        if (env, workspace) == ("local", "argo-rollouts"):
-            apply_steps.append(run_step("Refresh MiniStack Kubernetes access", "kubeconfig", AWS_IMAGE,
-                                        "sh pipelines/harness/iacm/ministack-kubeconfig.sh",
-                                        artifact_env, "5m"))
-        apply_env = {**inputs, **credentials}
-        if "ssh_key" in profile:
-            apply_env["WORKSPACE_SSH_PRIVATE_KEY"] = secret(profile["ssh_key"])
+        if prepare_script:
+            apply_steps.append(run_step("Refresh workspace access", "prepare_access", prepare_image,
+                                        prepare_command, plan_env, "5m"))
+        apply_env = {**inputs, **credentials, **bound_secrets}
         apply_steps.append(run_step(f"{action.title()} approved plan", "apply", TERRAFORM_IMAGE,
                                     "sh pipelines/harness/iacm/ci.sh apply",
                                     apply_env, "1h"))

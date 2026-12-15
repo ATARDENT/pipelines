@@ -55,6 +55,32 @@ pipeline:
                       spec:
                         branch: feat/iacm
               - step:
+                  name: Initialize SHA-256 GitOps checkout
+                  identifier: init_gitops
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |-
+                      set -euo pipefail
+                      git init --object-format=sha256 infras
+                      git -C infras remote add origin https://github.com/ATARDENT/infras.git
+              - step:
+                  name: Checkout GitOps workspace profiles
+                  identifier: checkout_profiles
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: infras
+                    cloneDirectory: infras
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
                   name: Render selected workspace
                   identifier: render_workspace
                   type: Run

@@ -17,7 +17,8 @@ plan. `action=plan` stops after the summary. State keys are
 `<env>/<workspace>/terraform.tfstate`. Keep runs for the same environment and
 workspace serialized.
 
-The first CI stage renders a base64-encoded pipeline from
+The first CI stage checks out both repositories, reads the selected GitOps
+workspace profile, and renders a base64-encoded pipeline from
 `render-execution.py`. Harness's Dynamic stage runs a selected plan CI stage.
 For `apply` and `destroy` it then runs an Approval stage and an apply CI stage.
 This uses the same Dynamic stage capability as `service-ci`.
@@ -50,8 +51,16 @@ timed-out, or failed executions. The saved plan contains sensitive values.
 
 The mapping is reviewed in `infras/workspaces/<env>/<workspace>.conf`.
 `workspace` is the state namespace and stack selector, not a Harness IaCM
-workspace. New infrastructure stacks belong in `infras/stacks/` with a
-workspace profile and a corresponding credential binding in this pipeline.
+workspace. Add resources to an existing Terraform root without changing this
+pipeline. For a new stack, add a Terraform root and a workspace profile in
+`infras`; the renderer discovers the profile at execution time. Profile
+entries named `SECRET_<ENV_VAR>` bind a Harness secret ID to that environment
+variable. Provision the named secrets in Harness before running the stack.
+For a provider that needs an access file, the profile can specify
+`PREPARE_SCRIPT` and `PREPARE_IMAGE` to run a GitOps-owned setup script before
+both plan and apply. `PREPARED_FILE` and `PREPARED_TARGET` tell the generic
+runner where to copy its output for Terraform. New providers can also use
+normal provider environment variables without a setup script.
 The `infras` repository uses SHA-256 Git objects, so the pipeline initializes
 that checkout before Harness GitClone fetches it. The `githubconnector` must
 be able to read both repositories on `feat/iacm` while this flow is tested.
@@ -72,9 +81,10 @@ state disappear when the emulator data is removed.
 
 Once the cluster is active, run `env=local`, `workspace=argo-rollouts`,
 `action=apply` to install the controller through a separate Terraform Helm
-release. The CI pipeline obtains a short-lived MiniStack Kubernetes token
-before plan and again after approval, so each stage connects to the existing
-cluster. Destroy `argo-rollouts` before destroying `ministack`.
+release. Its GitOps profile selects a setup script that obtains a short-lived
+MiniStack Kubernetes token before plan and again after approval. Destroy
+`argo-rollouts` before destroying `ministack`; separate Terraform states do not
+enforce that dependency.
 
 ## SIT and production state
 
