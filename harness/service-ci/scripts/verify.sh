@@ -4,7 +4,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 workspace=${SERVICE_CI_WORKSPACE:-/tmp/service-ci}
 command=${1:-}
-common=(--no-daemon --no-configuration-cache --console=plain -I "$root/service.init.gradle")
+init_script=service.init.gradle
+if [[ "$command" == jar ]]; then
+    # Packaging already follows verification. Building the jar does not need
+    # the CycloneDX and static-analysis plugins from the full init script.
+    init_script=service-jar.init.gradle
+fi
+common=(--no-daemon --no-configuration-cache --console=plain -I "$root/$init_script")
 mkdir -p "$workspace/reports" "$workspace/image-context"
 cd "$workspace/source"
 
