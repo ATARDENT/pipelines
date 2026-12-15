@@ -40,7 +40,8 @@ fi
 if [[ "$command" == native-preflight ]]; then
     export GRADLE_USER_HOME="${SERVICE_NATIVE_GRADLE_HOME:-$workspace/gradle-native-preflight}"
     exec bash ./gradlew "${common[@]}" -DserviceCiInventory=true \
-        "-DserviceCiNativePreflightReports=$workspace/reports/junit/native-preflight" serviceCiNativePreflight
+        "-DserviceCiNativePreflightReports=$workspace/reports/junit/native-preflight" \
+        -PnativeBuild=true serviceCiNativePreflight
 fi
 
 export GRADLE_USER_HOME="${SERVICE_GRADLE_HOME:-$workspace/gradle-build}"
