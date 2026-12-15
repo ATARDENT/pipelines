@@ -46,6 +46,7 @@ timed-out, or failed executions. The saved plan contains sensitive values.
 | --- | --- | --- | --- |
 | `local` | `ministack` | `stacks/local/ministack` | MiniStack EKS-like experiment on this Mac |
 | `local` | `argo-rollouts` | `stacks/local/argo-rollouts` | Argo Rollouts controller on the MiniStack cluster |
+| `local` | `notification-db` | `stacks/local/notification-db` | Disposable PostgreSQL for the service CD experiment |
 | `sit` / `prod` | `vke` | `stacks/<env>/vultr/vke` | Vultr VKE experiment |
 | `sit` / `prod` | `kong-on-vultr` | `stacks/kong-on-vultr` | Vultr VM with Kong gateway |
 
@@ -85,6 +86,11 @@ release. Its GitOps profile selects a setup script that obtains a short-lived
 MiniStack Kubernetes token before plan and again after approval. Destroy
 `argo-rollouts` before destroying `ministack`; separate Terraform states do not
 enforce that dependency.
+
+For the real service test, run `local/notification-db` after the cluster is
+active. This workspace creates a disposable PostgreSQL workload and fixture
+Secret in the cluster. See the [MiniStack service CD guide](../service-cd/ministack/README.md)
+for the complete pipeline order.
 
 ## SIT and production state
 

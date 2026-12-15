@@ -46,12 +46,8 @@ percentages.
 
 ## Before testing the application image
 
-The current [VKE rollout pipeline](../../pipeline-argo.yaml) expects a VKE
-kubeconfig, runs on Harness Cloud, and places a Harness Approval step inside a
-CI stage. It is not a MiniStack deployment pipeline. The application manifest
-also selects the `sit` Spring profile, while the notification controllers and
-service wiring currently use `@Profile("local")`. That local profile requires
-`server.address` to be a loopback address, which prevents a Kubernetes
-readiness probe from reaching the app pod. The application needs a Kubernetes
-capable profile, a test PostgreSQL database, and a compatible image before
-this smoke test can be replaced with `ms_trans_event_notif`.
+The [VKE rollout pipeline](../../pipeline-argo.yaml) is separate from the
+[MiniStack service pipeline](../../pipeline-ministack-service.yaml). To deploy
+`ms_trans_event_notif` after this NGINX smoke test, follow the
+[MiniStack service guide](../../ministack/README.md). It uses a dedicated
+Spring profile and an IaCM-managed disposable PostgreSQL database.
