@@ -14,6 +14,25 @@ common=(--no-daemon --no-configuration-cache --console=plain -I "$root/$init_scr
 mkdir -p "$workspace/reports" "$workspace/image-context"
 cd "$workspace/source"
 
+if [[ "$command" == jar && -s "$workspace/image-context/service.jar" &&
+      -s "$workspace/image-context/service.jar.identity" ]]; then
+    read -r saved_source saved_tools saved_digest < "$workspace/image-context/service.jar.identity"
+    source_commit=$(git rev-parse HEAD)
+    tools_commit=$(git -C "$workspace/tools" rev-parse HEAD)
+    if command -v sha256sum >/dev/null 2>&1; then
+        jar_digest=$(sha256sum "$workspace/image-context/service.jar" | cut -d ' ' -f 1)
+    else
+        jar_digest=$(shasum -a 256 "$workspace/image-context/service.jar" | cut -d ' ' -f 1)
+    fi
+    if [[ "$saved_source" == "$source_commit" && "$saved_tools" == "$tools_commit" &&
+          "$saved_digest" =~ ^[0-9a-f]{64}$ &&
+          "$jar_digest" == "$saved_digest" ]]; then
+        echo "Reusing service jar from Verify for $source_commit."
+        exit 0
+    fi
+    rm -f "$workspace/image-context/service.jar" "$workspace/image-context/service.jar.identity"
+fi
+
 if [[ -f "$workspace/test-dependencies.env" ]]; then
     source "$workspace/test-dependencies.env"
 fi

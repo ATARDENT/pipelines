@@ -5,6 +5,13 @@ Service CI checks out one Spring Boot repository and records its exact commit. T
 Verify finishes before Package starts, so their Gradle builds do not compete for the same Delegate. Package runs for enabled build modes even if Verify fails; Verify remains failed and keeps the overall pipeline result failed.
 Set `skipVerify=true` at run time to skip Verify and run only the enabled Package mode. The default is `false`. For a JVM package, set `buildMode=jvm` and `buildJvmImage=true`; native packaging runs with `buildMode=native`. Skipping Verify also skips its tests, source scans, and dependency scan, while Package still builds and scans the JVM image when enabled.
 
+For JVM packaging, Verify saves its `service.jar` in the Mac Delegate cache under
+the service commit and pipeline tools revision. Package checks the jar digest
+and reuses it, so **Prepare JVM image context** normally avoids a second
+Gradle build. A cache miss, a changed commit, or a changed tools revision
+causes Package to build the jar normally. The cache is local to the selected
+Delegate; another Delegate starts with a miss.
+
 ## Pilot settings
 
 Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Delegate 3.x selected by `macos-arm64`. Run the delegate and its Linux container engine before starting Service CI. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.

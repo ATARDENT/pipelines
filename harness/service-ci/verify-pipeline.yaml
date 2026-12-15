@@ -237,7 +237,9 @@ pipeline:
                       SERVICE_REPO: <+pipeline.variables.serviceRepository>
                       SERVICE_BRANCH: <+pipeline.variables.serviceBranch>
                     command: |
-                      if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/harness/service-ci/scripts/gradle-cache.sh restore; then
+                      if [ -s service-ci/image-context/service.jar.identity ]; then
+                        printf 'Using the jar restored for this commit; Gradle dependency restore is unnecessary.\n'
+                      elif ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/harness/service-ci/scripts/gradle-cache.sh restore; then
                         printf 'Gradle cache restore failed. Continuing with a cold Gradle home.\n' >&2
                       fi
               - &restoreTrivyCache
@@ -505,6 +507,21 @@ pipeline:
                                 if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/harness/service-ci/scripts/gradle-cache.sh save; then
                                   printf 'Gradle cache save failed. Continuing without a cache update.\n' >&2
                                 fi
+                        - step:
+                            name: Cache service jar for Package
+                            identifier: CacheServiceJar
+                            type: Run
+                            timeout: 5m
+                            when:
+                              stageStatus: All
+                            spec:
+                              shell: Bash
+                              envVariables:
+                                SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                              command: |
+                                if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/harness/service-ci/scripts/jar-cache.sh save; then
+                                  printf 'Service jar cache save failed. Package will build the jar.\n' >&2
+                                fi
                         - stepGroup:
                             name: Pre-flight Test
                             identifier: PreflightTests
@@ -701,6 +718,19 @@ pipeline:
                     stageStatus: Success
                     condition: <+pipeline.variables.buildMode> == "jvm" && <+pipeline.variables.buildJvmImage> == "true"
                   steps:
+                    - step:
+                        name: Restore jar from Verify
+                        identifier: RestoreServiceJar
+                        type: Run
+                        timeout: 5m
+                        spec:
+                          shell: Bash
+                          envVariables:
+                            SERVICE_REPO: <+pipeline.variables.serviceRepository>
+                          command: |
+                            if ! SERVICE_CI_WORKSPACE="$PWD/service-ci" bash service-ci/tools/harness/service-ci/scripts/jar-cache.sh restore; then
+                              printf 'Service jar cache restore failed. Package will build the jar.\n' >&2
+                            fi
                     - *restoreGradleCache
                     - step:
                         name: Restore Trivy databases from Delegate cache
