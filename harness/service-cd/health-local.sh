@@ -4,6 +4,8 @@ umask 077
 
 env=${1:?Usage: health-local.sh ENV SERVICE}
 service=${2:?Usage: health-local.sh ENV SERVICE}
+mode=${3:-check}
+case "$mode" in check|serve) ;; *) echo 'Usage: health-local.sh ENV SERVICE [serve]' >&2; exit 2 ;; esac
 case "$env/$service" in *[!a-z0-9_/-]*|*..*|/*|*/|*//*) echo 'Invalid environment or service' >&2; exit 2 ;; esac
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
@@ -44,3 +46,8 @@ until curl -fsS --max-time 3 "http://127.0.0.1:$port$HEALTH_PATH" 2>/dev/null; d
   sleep 2
 done
 printf '\n'
+if [ "$mode" = serve ]; then
+  echo "Open http://127.0.0.1:$port$HEALTH_PATH"
+  echo 'Press Ctrl+C to close the local port forward.'
+  wait "$forward_pid"
+fi

@@ -41,6 +41,15 @@ Rancher Desktop Kubernetes context:
 sh harness/service-cd/health-local.sh local ms_trans_event_notif
 ```
 
+To keep a browser URL open until you press Ctrl+C, add `serve`:
+
+```sh
+sh harness/service-cd/health-local.sh local ms_trans_event_notif serve
+```
+
+While that command runs, open
+`http://127.0.0.1:18080/actuator/health` on the same Mac.
+
 The helper reads the selected GitOps profile, creates a temporary MiniStack
 kubeconfig, forwards the stable Service to `127.0.0.1:18080`, requests the
 profile's health path, and cleans up the port forward and kubeconfig.
