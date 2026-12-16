@@ -46,8 +46,7 @@ percentages.
 
 ## Before testing the application image
 
-The [VKE rollout pipeline](../../pipeline-argo.yaml) is separate from the
-[MiniStack service pipeline](../../pipeline-ministack-service.yaml). To deploy
-`ms_trans_event_notif` after this NGINX smoke test, follow the
-[MiniStack service guide](../../ministack/README.md). It uses a dedicated
-Spring profile and an IaCM-managed disposable PostgreSQL database.
+The NGINX smoke pipeline is an isolated controller test. Application deployment
+configuration belongs in GitOps and should be selected by a reusable CD
+pipeline. The [MiniStack service guide](../../ministack/README.md) documents
+the existing test fixture and its IaCM-managed disposable PostgreSQL database.

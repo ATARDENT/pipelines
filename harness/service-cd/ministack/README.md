@@ -1,8 +1,8 @@
 # Deploy `ms_trans_event_notif` to MiniStack
 
 All infrastructure is installed through [IaCM CI](../../iacm/pipeline-ci.yaml).
-The [service pipeline](../pipeline-ministack-service.yaml) uses CI stages on
-the `macos-arm64` runner and does not consume a Harness CD Service license.
+The previous service-specific MiniStack pipeline has been removed. This guide
+records the application test fixture; it is not a reusable deployment pipeline.
 
 Run these pipelines in order:
 
@@ -17,15 +17,9 @@ Run these pipelines in order:
    `serviceBranch=feat/iacm`, `buildMode=jvm`, and `buildJvmImage=true`.
    Publish the ARM64 image to Docker Hub. Service CI tags it as
    `atardent/ms_trans_event_notif:s-<service UUID>`.
-5. Import and run `pipeline-ministack-service.yaml` with that image tag (or
-   its immutable digest) as the
-   `image` input. The first run creates the healthy baseline. The pipeline
-   checks `/actuator/health` through the stable Service, pauses for Harness
-   approval, then verifies the rollout.
-6. Run Service CI for a changed service commit, then run Service CD with its
-   new image reference. This run stops at a 25% replica canary, checks health through
-   the canary Service, waits for approval, then progresses through 50% and
-   100%. The percentages are replica weights, not guaranteed request weights.
+5. Deploy the application with a reusable CD pipeline once its deployment
+   configuration is moved into the GitOps source. The current MiniStack script
+   and manifest are an application-specific fixture, not a pipeline to import.
 
 The image repository must be readable by the MiniStack node. No VKE
 kubeconfig, Harness Kubernetes Service, or manually created database Secret is
@@ -37,7 +31,7 @@ the pod network for Kubernetes health checks while the stub notification
 provider calls back through the pod loopback address. The existing `local`
 profile still rejects non-loopback binding.
 
-If approval is rejected during an update, the Rollout remains paused. Run a
-new CD execution only after aborting or resolving that paused revision.
+If approval is rejected during an update, the Rollout remains paused. Resolve
+or abort that revision before a new deployment.
 Destroy the database IaCM workspace before the cluster, after removing the
 service Rollout. Separate Terraform states do not enforce that order.

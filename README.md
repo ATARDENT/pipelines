@@ -12,5 +12,6 @@
   `ATARDENT/infras` select the Terraform root for MiniStack, VKE, Kong, or
   future infrastructure stacks. That repository is checked out locally as
   `internal_scripts`.
-- [`harness/service-cd/argo/`](harness/service-cd/argo/) contains the VKE
-  `ms_trans_event_notif` rollout and its CI-stage deployment pipeline.
+- [`harness/service-cd/argo/`](harness/service-cd/argo/) contains an application
+  rollout example. Deployment pipelines should select their service and target
+  at runtime instead of embedding either in a pipeline definition.
