@@ -33,3 +33,14 @@ For the local test, use `env=local`, `service=ms_trans_event_notif`, and the
 image tag or digest published by Service CI. Run IaCM first for `ministack`,
 `argo-rollouts`, and `notification-db`. The GitOps profile and workload manifest
 are in `ATARDENT/infras/deployments/local/`.
+
+After deployment, check the stable Service from the Mac without switching your
+Rancher Desktop Kubernetes context:
+
+```sh
+sh harness/service-cd/health-local.sh local ms_trans_event_notif
+```
+
+The helper reads the selected GitOps profile, creates a temporary MiniStack
+kubeconfig, forwards the stable Service to `127.0.0.1:18080`, requests the
+profile's health path, and cleans up the port forward and kubeconfig.
