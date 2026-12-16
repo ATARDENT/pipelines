@@ -92,17 +92,12 @@ active. This workspace creates a disposable PostgreSQL workload and fixture
 Secret in the cluster. See the [MiniStack service CD guide](../service-cd/ministack/README.md)
 for the complete pipeline order.
 
-If the MiniStack node cannot resolve Docker Hub, preload the sandbox and
-PostgreSQL images from the Mac before applying `notification-db`:
-
-```sh
-bash harness/iacm/local/ministack/preload-images.sh \
-  rancher/mirrored-pause:3.6 postgres:17-alpine
-```
-
-The preloader targets the `ministack-local` cluster by default. Set
-`MINISTACK_CLUSTER_NAME` to target another local cluster. A failed Helm release
-waits up to 600 seconds for pod readiness and is removed because it is atomic.
+The MiniStack container uses persistent Docker volumes for service metadata and
+S3 objects, including IaCM state. Restarting Rancher Desktop should no longer
+erase the emulator's cluster record or Terraform state. The nested Kubernetes
+node still needs registry DNS to pull infrastructure images. Check its pod
+events if a Helm release waits for readiness; a failed atomic release can wait
+up to 600 seconds before being removed.
 
 ## SIT and production state
 

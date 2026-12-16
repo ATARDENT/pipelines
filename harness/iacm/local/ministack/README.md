@@ -19,6 +19,10 @@ Start the emulator before running the CI pipeline:
 docker compose -f harness/iacm/local/ministack/compose.yaml up -d
 ```
 
+The Compose file keeps MiniStack state and S3 data in named Docker volumes.
+Stopping or restarting Rancher Desktop retains these volumes; deleting the
+volumes resets the local emulator and its IaCM state.
+
 The `up.sh` and `down.sh` helpers are for a separate, standalone local test
 using the default cluster name in `stacks/local/ministack/main.tf`.
 They use local state
