@@ -35,12 +35,23 @@ esac
 
 export KUBECONFIG="$workspace/.service-cd-kubeconfig"
 plugin="$workspace/kubectl-argo-rollouts"
+kubectl_bin="$workspace/kubectl"
 port_forward_pid=
 cleanup() {
   if [ -n "$port_forward_pid" ]; then kill "$port_forward_pid" 2>/dev/null || true; fi
-  rm -f "$KUBECONFIG" "$plugin" "$workspace/.service-cd-port-forward.log"
+  rm -f "$KUBECONFIG" "$plugin" "$kubectl_bin" "$kubectl_bin.sha256" "$workspace/.service-cd-port-forward.log"
 }
 trap cleanup EXIT
+case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo 'Unsupported architecture' >&2; exit 2 ;; esac
+kubectl_version=${KUBECTL_VERSION:-v1.31.4}
+printf '%s' "$kubectl_version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo 'Invalid KUBECTL_VERSION' >&2; exit 2; }
+kubectl_url="https://dl.k8s.io/release/$kubectl_version/bin/linux/$arch/kubectl"
+curl -fsSL --retry 3 --connect-timeout 10 --max-time 180 -o "$kubectl_bin" "$kubectl_url"
+curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 -o "$kubectl_bin.sha256" "$kubectl_url.sha256"
+expected=$(cat "$kubectl_bin.sha256")
+printf '%s  %s\n' "$expected" "$kubectl_bin" | sha256sum -c - >/dev/null
+chmod 755 "$kubectl_bin"
+PATH="$workspace:$PATH"; export PATH
 case "$CLUSTER_KIND" in
   ministack)
     : "${MINISTACK_CLUSTER:?Profile needs MINISTACK_CLUSTER}"
@@ -123,10 +134,8 @@ case "${1:-}" in
   promote)
     deployed=$(kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')
     [ "$deployed" = "$IMAGE" ] || { echo 'Rollout image changed after approval' >&2; exit 1; }
-    case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) exit 2 ;; esac
-    curl -fsSL -o "$plugin" "https://github.com/argoproj/argo-rollouts/releases/download/v1.11.0/kubectl-argo-rollouts-linux-$arch"
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 -o "$plugin" "https://github.com/argoproj/argo-rollouts/releases/download/v1.11.0/kubectl-argo-rollouts-linux-$arch"
     chmod 755 "$plugin"
-    PATH="$workspace:$PATH"; export PATH
     current=$(phase)
     if [ "$current" = Paused ]; then kubectl argo rollouts promote "$ROLLOUT" -n "$NAMESPACE";
     elif [ "$current" != Healthy ]; then echo "Cannot promote phase $current" >&2; exit 1; fi

@@ -89,7 +89,7 @@ pipeline:
                   timeout: 25m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: alpine:3.20
+                    image: amazon/aws-cli@sha256:7c55c4b0a46756763006bc78766dcbcbb30f1642f26a5ec73b31af255bff12bd
                     shell: Sh
                     envVariables:
                       ENV: <+pipeline.variables.env>
@@ -98,7 +98,6 @@ pipeline:
                       KUBECONFIG_B64: <+pipeline.variables.kubeconfigBase64>
                     command: |-
                       set -eu
-                      apk add --no-cache aws-cli kubectl curl
                       sh pipelines/harness/service-cd/ci.sh prepare
     - stage:
         name: Approve promotion
@@ -189,7 +188,7 @@ pipeline:
                   timeout: 20m
                   spec:
                     connectorRef: dockerhubconnector
-                    image: alpine:3.20
+                    image: amazon/aws-cli@sha256:7c55c4b0a46756763006bc78766dcbcbb30f1642f26a5ec73b31af255bff12bd
                     shell: Sh
                     envVariables:
                       ENV: <+pipeline.variables.env>
@@ -198,5 +197,4 @@ pipeline:
                       KUBECONFIG_B64: <+pipeline.variables.kubeconfigBase64>
                     command: |-
                       set -eu
-                      apk add --no-cache aws-cli kubectl curl
                       sh pipelines/harness/service-cd/ci.sh promote
