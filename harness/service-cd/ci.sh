@@ -98,15 +98,37 @@ fi
 phase() { kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.status.phase}'; }
 wait_ready_or_paused() {
   i=0
+  echo "Waiting for Rollout $NAMESPACE/$ROLLOUT to become Healthy or Paused"
   while [ "$i" -lt 180 ]; do
-    set -- $(kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.phase}')
+    state=$(kubectl --request-timeout=10s get rollout "$ROLLOUT" -n "$NAMESPACE" \
+      -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.phase}' 2>&1) || {
+      echo "Kubernetes API status check failed: $state" >&2
+      state=
+    }
+    set -- $state
     if [ "$#" -eq 3 ] && [ "$1" = "$2" ]; then
       case "$3" in Healthy|Paused) echo "Rollout phase: $3"; return 0 ;; Degraded) return 1 ;; esac
+    fi
+    if [ $((i % 6)) -eq 0 ]; then
+      echo "Rollout status after $((i * 5)) seconds:"
+      kubectl --request-timeout=10s get rollout "$ROLLOUT" -n "$NAMESPACE" -o wide || true
+      if [ -n "${POD_SELECTOR:-}" ]; then
+        kubectl --request-timeout=10s get pods -n "$NAMESPACE" -l "$POD_SELECTOR" -o wide || true
+        reasons=$(kubectl --request-timeout=10s get pods -n "$NAMESPACE" -l "$POD_SELECTOR" \
+          -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.state.waiting.reason}{"\n"}{end}{end}' 2>/dev/null || true)
+        if printf '%s\n' "$reasons" | grep -Eq '^(ImagePullBackOff|ErrImagePull|InvalidImageName|CreateContainerConfigError|CrashLoopBackOff)$'; then
+          echo 'A rollout pod cannot start. Recent warning events:' >&2
+          kubectl --request-timeout=10s get events -n "$NAMESPACE" --field-selector type=Warning --sort-by=.lastTimestamp | tail -12 >&2 || true
+          return 1
+        fi
+      fi
     fi
     i=$((i + 1))
     sleep 5
   done
   echo 'Timed out waiting for Rollout readiness' >&2
+  kubectl --request-timeout=10s get pods -n "$NAMESPACE" -o wide >&2 || true
+  kubectl --request-timeout=10s get events -n "$NAMESPACE" --sort-by=.lastTimestamp | tail -12 >&2 || true
   return 1
 }
 smoke() {
@@ -117,6 +139,7 @@ smoke() {
   i=0
   until curl -fsS --max-time 3 "http://127.0.0.1:18080$HEALTH_PATH" >/dev/null; do
     i=$((i + 1))
+    if [ $((i % 5)) -eq 0 ]; then echo "Waiting for $service health check ($i/30)"; fi
     if [ "$i" -ge 30 ]; then cat "$workspace/.service-cd-port-forward.log" >&2; return 1; fi
     sleep 2
   done
