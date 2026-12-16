@@ -90,7 +90,10 @@ CONFIG
 esac
 chmod 600 "$KUBECONFIG"
 kubectl cluster-info >/dev/null
-kubectl get crd rollouts.argoproj.io >/dev/null
+if ! kubectl get crd rollouts.argoproj.io >/dev/null 2>&1; then
+  echo 'Argo Rollouts is not installed in the selected cluster. Apply its IaCM workspace before Service CD.' >&2
+  exit 1
+fi
 
 phase() { kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.status.phase}'; }
 wait_ready_or_paused() {
