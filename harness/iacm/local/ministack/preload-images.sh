@@ -2,17 +2,22 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
-cluster_name=${MINISTACK_CLUSTER_NAME:-pipelines-ministack-sit}
+cluster_name=${MINISTACK_CLUSTER_NAME:-ministack-local}
 cluster="ministack-eks-000000000000-us-east-1-$cluster_name"
 mkdir -p "$root/.state"
 archive=$(mktemp "$root/.state/image.XXXXXX")
 trap 'rm -f "$archive"' EXIT
 
-for image in \
-  rancher/mirrored-pause:3.6 \
-  quay.io/argoproj/argo-rollouts:v1.11.0 \
-  nginx:1.27-alpine \
-  nginx:1.28-alpine; do
+if (( $# == 0 )); then
+  set -- \
+    rancher/mirrored-pause:3.6 \
+    postgres:17-alpine \
+    quay.io/argoproj/argo-rollouts:v1.11.0 \
+    nginx:1.27-alpine \
+    nginx:1.28-alpine
+fi
+
+for image in "$@"; do
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     docker pull --platform linux/arm64 "$image"
   fi

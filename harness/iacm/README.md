@@ -92,6 +92,18 @@ active. This workspace creates a disposable PostgreSQL workload and fixture
 Secret in the cluster. See the [MiniStack service CD guide](../service-cd/ministack/README.md)
 for the complete pipeline order.
 
+If the MiniStack node cannot resolve Docker Hub, preload the sandbox and
+PostgreSQL images from the Mac before applying `notification-db`:
+
+```sh
+bash harness/iacm/local/ministack/preload-images.sh \
+  rancher/mirrored-pause:3.6 postgres:17-alpine
+```
+
+The preloader targets the `ministack-local` cluster by default. Set
+`MINISTACK_CLUSTER_NAME` to target another local cluster. A failed Helm release
+waits up to 600 seconds for pod readiness and is removed because it is atomic.
+
 ## SIT and production state
 
 Configure these Harness secrets in `Project_Shifu` before a cloud plan:
