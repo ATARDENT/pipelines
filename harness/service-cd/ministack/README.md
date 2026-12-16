@@ -1,8 +1,8 @@
 # Deploy `ms_trans_event_notif` to MiniStack
 
 All infrastructure is installed through [IaCM CI](../../iacm/pipeline-ci.yaml).
-The previous service-specific MiniStack pipeline has been removed. This guide
-records the application test fixture; it is not a reusable deployment pipeline.
+Use the [reusable Service CD CI pipeline](../pipeline-ci.yaml). The application
+Rollout manifest and target profile live in `ATARDENT/infras/deployments/local/`.
 
 Run these pipelines in order:
 
@@ -17,9 +17,11 @@ Run these pipelines in order:
    `serviceBranch=feat/iacm`, `buildMode=jvm`, and `buildJvmImage=true`.
    Publish the ARM64 image to Docker Hub. Service CI tags it as
    `atardent/ms_trans_event_notif:s-<service UUID>`.
-5. Deploy the application with a reusable CD pipeline once its deployment
-   configuration is moved into the GitOps source. The current MiniStack script
-   and manifest are an application-specific fixture, not a pipeline to import.
+5. Import `harness/service-cd/pipeline-ci.yaml` into Harness and run it with
+   `env=local`, `service=ms_trans_event_notif`, and `image` set to the published
+   Service CI tag or digest. Leave `kubeconfigBase64` empty. The first run
+   creates the healthy baseline; a changed image pauses at the 25% canary for
+   approval before promotion.
 
 The image repository must be readable by the MiniStack node. No VKE
 kubeconfig, Harness Kubernetes Service, or manually created database Secret is

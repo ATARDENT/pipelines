@@ -1,0 +1,137 @@
+#!/bin/sh
+set -eu
+umask 077
+
+: "${ENV:?Select an environment}"
+: "${SERVICE:?Select a service}"
+: "${IMAGE:?Provide the Service CI image}"
+case "$ENV/$SERVICE" in
+  *[!a-z0-9_/-]*|*..*|/*|*/|*//*|'') echo 'Invalid environment or service' >&2; exit 2 ;;
+esac
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+workspace=$(CDPATH= cd -- "$script_dir/../../.." && pwd -P)
+gitops="$workspace/infras"
+profile="$gitops/deployments/$ENV/$SERVICE.conf"
+[ -f "$profile" ] || { echo "No GitOps deployment profile: $ENV/$SERVICE" >&2; exit 2; }
+. "$profile"
+: "${MANIFEST:?Profile needs MANIFEST}"
+: "${NAMESPACE:?Profile needs NAMESPACE}"
+: "${ROLLOUT:?Profile needs ROLLOUT}"
+: "${IMAGE_REPOSITORY:?Profile needs IMAGE_REPOSITORY}"
+: "${CLUSTER_KIND:?Profile needs CLUSTER_KIND}"
+case "$MANIFEST" in deployments/*) ;; *) echo 'Manifest must be under deployments/' >&2; exit 2 ;; esac
+manifest=$(CDPATH= cd -- "$(dirname -- "$gitops/$MANIFEST")" && pwd -P)/$(basename -- "$MANIFEST")
+case "$manifest" in "$gitops"/deployments/*) ;; *) echo 'Manifest escapes GitOps repository' >&2; exit 2 ;; esac
+[ -f "$manifest" ] || { echo "Missing manifest: $MANIFEST" >&2; exit 2; }
+case "$IMAGE" in
+  "$IMAGE_REPOSITORY"@sha256:*)
+    digest=${IMAGE#*@sha256:}
+    printf '%s' "$digest" | grep -Eq '^[a-f0-9]{64}$' || exit 2 ;;
+  "$IMAGE_REPOSITORY":s-*)
+    tag=${IMAGE#*:}
+    printf '%s' "$tag" | grep -Eq '^s-[a-f0-9-]{36}$' || exit 2 ;;
+  *) echo "Image must be $IMAGE_REPOSITORY at a digest or Service CI UUID tag" >&2; exit 2 ;;
+esac
+
+export KUBECONFIG="$workspace/.service-cd-kubeconfig"
+plugin="$workspace/kubectl-argo-rollouts"
+port_forward_pid=
+cleanup() {
+  if [ -n "$port_forward_pid" ]; then kill "$port_forward_pid" 2>/dev/null || true; fi
+  rm -f "$KUBECONFIG" "$plugin" "$workspace/.service-cd-port-forward.log"
+}
+trap cleanup EXIT
+case "$CLUSTER_KIND" in
+  ministack)
+    : "${MINISTACK_CLUSTER:?Profile needs MINISTACK_CLUSTER}"
+    export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1
+    endpoint=http://host.docker.internal:4566
+    aws --endpoint-url="$endpoint" eks wait cluster-active --name "$MINISTACK_CLUSTER"
+    server=$(aws --endpoint-url="$endpoint" eks describe-cluster --name "$MINISTACK_CLUSTER" --query cluster.endpoint --output text)
+    token=$(aws --endpoint-url="$endpoint" eks get-token --cluster-name "$MINISTACK_CLUSTER" --query status.token --output text)
+    [ -n "$token" ] && [ "$token" != None ] || { echo 'No MiniStack EKS token' >&2; exit 1; }
+    server=$(printf '%s' "$server" | sed 's/127\.0\.0\.1/host.docker.internal/')
+    case "$server" in https://host.docker.internal:*) ;; *) echo 'Unexpected MiniStack endpoint' >&2; exit 1 ;; esac
+    cat > "$KUBECONFIG" <<CONFIG
+apiVersion: v1
+kind: Config
+clusters:
+- name: target
+  cluster:
+    server: $server
+    insecure-skip-tls-verify: true
+contexts:
+- name: target
+  context:
+    cluster: target
+    user: deployer
+current-context: target
+users:
+- name: deployer
+  user:
+    token: $token
+CONFIG
+    ;;
+  kubeconfig-secret)
+    : "${KUBECONFIG_B64:?Select a Harness kubeconfig secret}"
+    printf '%s' "$KUBECONFIG_B64" | base64 -d > "$KUBECONFIG" ;;
+  *) echo "Unsupported cluster kind: $CLUSTER_KIND" >&2; exit 2 ;;
+esac
+chmod 600 "$KUBECONFIG"
+kubectl cluster-info >/dev/null
+kubectl get crd rollouts.argoproj.io >/dev/null
+
+phase() { kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.status.phase}'; }
+wait_ready_or_paused() {
+  i=0
+  while [ "$i" -lt 180 ]; do
+    set -- $(kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.phase}')
+    if [ "$#" -eq 3 ] && [ "$1" = "$2" ]; then
+      case "$3" in Healthy|Paused) echo "Rollout phase: $3"; return 0 ;; Degraded) return 1 ;; esac
+    fi
+    i=$((i + 1))
+    sleep 5
+  done
+  echo 'Timed out waiting for Rollout readiness' >&2
+  return 1
+}
+smoke() {
+  service=$1
+  [ -n "${HEALTH_PATH:-}" ] || return 0
+  kubectl port-forward -n "$NAMESPACE" "service/$service" 18080:80 > "$workspace/.service-cd-port-forward.log" 2>&1 &
+  port_forward_pid=$!
+  i=0
+  until curl -fsS --max-time 3 "http://127.0.0.1:18080$HEALTH_PATH" >/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 30 ]; then cat "$workspace/.service-cd-port-forward.log" >&2; return 1; fi
+    sleep 2
+  done
+  kill "$port_forward_pid" 2>/dev/null || true
+  wait "$port_forward_pid" 2>/dev/null || true
+  port_forward_pid=
+  echo "Health check passed through $service"
+}
+
+case "${1:-}" in
+  prepare)
+    sed "s|IMAGE_REPLACE|$IMAGE|g" "$manifest" | kubectl apply -f -
+    wait_ready_or_paused
+    if [ "$(phase)" = Paused ]; then smoke "${CANARY_SERVICE:?Profile needs CANARY_SERVICE}";
+    else smoke "${STABLE_SERVICE:?Profile needs STABLE_SERVICE}"; fi
+    kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o wide
+    ;;
+  promote)
+    deployed=$(kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')
+    [ "$deployed" = "$IMAGE" ] || { echo 'Rollout image changed after approval' >&2; exit 1; }
+    case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) exit 2 ;; esac
+    curl -fsSL -o "$plugin" "https://github.com/argoproj/argo-rollouts/releases/download/v1.11.0/kubectl-argo-rollouts-linux-$arch"
+    chmod 755 "$plugin"
+    PATH="$workspace:$PATH"; export PATH
+    current=$(phase)
+    if [ "$current" = Paused ]; then kubectl argo rollouts promote "$ROLLOUT" -n "$NAMESPACE";
+    elif [ "$current" != Healthy ]; then echo "Cannot promote phase $current" >&2; exit 1; fi
+    kubectl argo rollouts status "$ROLLOUT" -n "$NAMESPACE" --timeout 15m
+    smoke "${STABLE_SERVICE:?Profile needs STABLE_SERVICE}"
+    ;;
+  *) echo 'Usage: ci.sh prepare|promote' >&2; exit 2 ;;
+esac
