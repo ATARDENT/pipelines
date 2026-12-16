@@ -32,6 +32,15 @@ case "$IMAGE" in
     printf '%s' "$tag" | grep -Eq '^s-[a-f0-9-]{36}$' || exit 2 ;;
   *) echo "Image must be $IMAGE_REPOSITORY at a digest or Service CI UUID tag" >&2; exit 2 ;;
 esac
+deployed_image=$IMAGE
+if [ "$CLUSTER_KIND" = ministack ]; then
+  : "${ECR_REGISTRY:?Profile needs ECR_REGISTRY}"
+  case "$IMAGE" in
+    *@sha256:*) local_tag=sha-$(printf '%s' "$digest" | cut -c1-32) ;;
+    *:s-*) local_tag=$tag ;;
+  esac
+  deployed_image="$ECR_REGISTRY/$SERVICE:$local_tag"
+fi
 
 export KUBECONFIG="$workspace/.service-cd-kubeconfig"
 plugin="$workspace/kubectl-argo-rollouts"
@@ -151,7 +160,7 @@ smoke() {
 
 case "${1:-}" in
   prepare)
-    sed "s|IMAGE_REPLACE|$IMAGE|g" "$manifest" | kubectl apply -f -
+    sed "s|IMAGE_REPLACE|$deployed_image|g" "$manifest" | kubectl apply -f -
     wait_ready_or_paused
     if [ "$(phase)" = Paused ]; then smoke "${CANARY_SERVICE:?Profile needs CANARY_SERVICE}";
     else smoke "${STABLE_SERVICE:?Profile needs STABLE_SERVICE}"; fi
@@ -159,7 +168,7 @@ case "${1:-}" in
     ;;
   promote)
     deployed=$(kubectl get rollout "$ROLLOUT" -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')
-    [ "$deployed" = "$IMAGE" ] || { echo 'Rollout image changed after approval' >&2; exit 1; }
+    [ "$deployed" = "$deployed_image" ] || { echo 'Rollout image changed after approval' >&2; exit 1; }
     curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 -o "$plugin" "https://github.com/argoproj/argo-rollouts/releases/download/v1.11.0/kubectl-argo-rollouts-linux-$arch"
     chmod 755 "$plugin"
     current=$(phase)

@@ -83,6 +83,38 @@ pipeline:
                       spec:
                         branch: feat/iacm
               - step:
+                  name: Ensure local image repository
+                  identifier: ensure_local_repository
+                  type: Run
+                  timeout: 5m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: amazon/aws-cli@sha256:7c55c4b0a46756763006bc78766dcbcbb30f1642f26a5ec73b31af255bff12bd
+                    shell: Sh
+                    envVariables:
+                      ENV: <+pipeline.variables.env>
+                      SERVICE: <+pipeline.variables.service>
+                      IMAGE: <+pipeline.variables.image>
+                    command: |-
+                      set -eu
+                      sh pipelines/harness/service-cd/mirror-local-image.sh setup
+              - step:
+                  name: Mirror selected image for local cluster
+                  identifier: mirror_local_image
+                  type: Run
+                  timeout: 20m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: quay.io/skopeo/stable@sha256:f9421e65ce99891ec7fe99c529259d5a5eadb2b5174030bfba8d231d19759007
+                    shell: Sh
+                    envVariables:
+                      ENV: <+pipeline.variables.env>
+                      SERVICE: <+pipeline.variables.service>
+                      IMAGE: <+pipeline.variables.image>
+                    command: |-
+                      set -eu
+                      sh pipelines/harness/service-cd/mirror-local-image.sh copy
+              - step:
                   name: Deploy and check canary
                   identifier: prepare
                   type: Run

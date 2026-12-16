@@ -24,6 +24,11 @@ paused canary, and tests its health endpoint. A Harness Approval stage gates
 promotion. The final CI stage verifies the same image is still deployed,
 promotes a paused Rollout, waits for Healthy, and checks the stable Service.
 
+For MiniStack profiles, the prepare stage first mirrors the selected Service CI
+image into MiniStack's local ECR registry. The Rollout then uses that local ECR
+reference. This avoids relying on Docker Hub DNS inside the nested Kubernetes
+node for every new image tag. Remote targets use the original image reference.
+
 For the local test, use `env=local`, `service=ms_trans_event_notif`, and the
 image tag or digest published by Service CI. Run IaCM first for `ministack`,
 `argo-rollouts`, and `notification-db`. The GitOps profile and workload manifest
