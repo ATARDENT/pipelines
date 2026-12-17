@@ -1,0 +1,131 @@
+# Exercises Argo canary, Harness approval, and promotion on the MiniStack cluster.
+pipeline:
+  name: Service CD MiniStack Argo smoke
+  identifier: service_cd_ministack_argo_smoke
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  allowStageExecutions: false
+  stages:
+    - stage:
+        name: Prepare Argo canary
+        identifier: prepare_canary
+        type: CI
+        timeout: 35m
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
+        spec:
+          cloneCodebase: false
+          platform:
+            os: MacOS
+            arch: Arm64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout deployment scripts
+                  identifier: checkout
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    cloneDirectory: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
+                  name: Pause NGINX canary
+                  identifier: prepare
+                  type: Run
+                  timeout: 30m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: alpine:3.20
+                    shell: Sh
+                    command: |-
+                      set -eu
+                      apk add --no-cache aws-cli kubectl
+                      sh pipelines/harness/service-cd/argo/smoke/ci.sh prepare
+    - stage:
+        name: Approve canary
+        identifier: approve_canary
+        type: Approval
+        spec:
+          execution:
+            steps:
+              - step:
+                  name: Review paused canary
+                  identifier: approve
+                  type: HarnessApproval
+                  timeout: 2h
+                  spec:
+                    approvalMessage: >-
+                      Review the paused NGINX canary and pod health in the
+                      Prepare Argo canary stage. Approve to promote it.
+                    includePipelineExecutionHistory: true
+                    approvers:
+                      userGroups:
+                        - account._account_all_users
+                      minimumCount: 1
+                      disallowPipelineExecutor: false
+                    approverInputs: []
+    - stage:
+        name: Promote Argo canary
+        identifier: promote_canary
+        type: CI
+        timeout: 20m
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
+        spec:
+          cloneCodebase: false
+          platform:
+            os: MacOS
+            arch: Arm64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout deployment scripts
+                  identifier: checkout
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    cloneDirectory: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
+                  name: Promote and verify
+                  identifier: promote
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: alpine:3.20
+                    shell: Sh
+                    command: |-
+                      set -eu
+                      apk add --no-cache aws-cli kubectl curl
+                      sh pipelines/harness/service-cd/argo/smoke/ci.sh promote

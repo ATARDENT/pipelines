@@ -5,11 +5,18 @@ Service CI checks out one Spring Boot repository and records its exact commit. T
 Verify finishes before Package starts, so their Gradle builds do not compete for the same Delegate. Package runs for enabled build modes even if Verify fails; Verify remains failed and keeps the overall pipeline result failed.
 Set `skipVerify=true` at run time to skip Verify and run only the enabled Package mode. The default is `false`. For a JVM package, set `buildMode=jvm` and `buildJvmImage=true`; native packaging runs with `buildMode=native`. Skipping Verify also skips its tests, source scans, and dependency scan, while Package still builds and scans the JVM image when enabled.
 
+For JVM packaging, Verify saves its `service.jar` in the Mac Delegate cache under
+the service commit and pipeline tools revision. Package checks the jar digest
+and reuses it, so **Prepare JVM image context** normally avoids a second
+Gradle build. A cache miss, a changed commit, or a changed tools revision
+causes Package to build the jar normally. The cache is local to the selected
+Delegate; another Delegate starts with a miss.
+
 ## Pilot settings
 
 Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Delegate 3.x selected by `macos-arm64`. Run the delegate and its Linux container engine before starting Service CI. Merge the central pipeline scripts and the library-ci queue client into the reviewed pipelines branch before enabling queue writes.
 
-- The service repository and branch are the CI codebase. Automatic checkout is disabled because Discovery uses `git clone` to select the remote's SHA-1 or SHA-256 format. Verify and Package initialize the service checkout with that commit's object format before `githubconnector` fetches the same branch. They then check the fetched commit against the revision selected by Discovery. `CheckoutTools` uses `githubconnector` to check out `ATARDENT/pipelines` on `main` into `service-ci/tools`.
+- The service repository and branch are the CI codebase. Automatic checkout is disabled because Discovery uses `git clone` to select the remote's SHA-1 or SHA-256 format. Verify and Package initialize the service checkout with that commit's object format before `githubconnector` fetches the same branch. They then check the fetched commit against the revision selected by Discovery. During this pilot, `CheckoutTools` uses `githubconnector` to check out `ATARDENT/pipelines` on `feat/iacm` into `service-ci/tools`.
 - In the Harness project, create a dynamic text secret with identifier `serviceCheckoutInstallationToken` using a Custom Secrets Manager configured with the existing GitHub App and installation. Set the manager's `github_app_private_key` input to `<+secrets.getValue("GITHUB_APP_PRIVATE_KEY")>` for a project-level key, or qualify the reference with `org.` or `account.` for an inherited key. This token reads the service repositories for discovery and checkout. See [Harness's GitHub App token setup](https://harness-developer.netlify.app/docs/continuous-integration/ci-articles-faqs/articles/github-app-pat-dispenser/). Separately, create a Harness project Text secret with identifier `serviceIndexWriteToken` containing a fine-grained GitHub personal access token. Set its resource owner to `ATARDENT`, select only the `indexing` repository, and grant Repository permissions → Contents: Read and write. The token owner must have write access to `indexing`; if the organization requires token approval, wait for approval before running CI. `RegisterServiceImage` uses this secret only for index fetch and push.
 - Supply serviceRepository as a repository name under ATARDENT and serviceBranch as a short branch name. The service uses the Gradle wrapper and exposes a root Spring Boot bootJar. Service CI uses the Ardent unitTest task when available and otherwise uses test. The componentTest and blackBoxTest tasks must produce separate JUnit results.
 - Set architectureTest to enable archTest and coverageMinimum to a line coverage fraction to make coverage a gate. The default "report" generates coverage without a minimum. Native AOT preflight runs processAot and processTestAot when enabled. Set nativeTestPreflight=true to run the optional native preflight gate before queuing. The worker runs native tests again and tests the built native container.
@@ -20,7 +27,7 @@ Use the existing GitHub and Docker Hub connectors and the Apple Silicon Mac Dele
 
 ## Test dependencies
 
-Project X uses the Harness Dynamic Stage feature (`PIPE_DYNAMIC_STAGE_EXECUTION`). Discovery loads the verification pipeline and renderer from the `pipelines/fix/service-ci` tools checkout during branch testing. The verification stage uses its own stage network and starts services there.
+Service CI uses the Harness Dynamic Stage feature (`PIPE_DYNAMIC_STAGE_EXECUTION`). Discovery loads the verification pipeline and renderer from the `feat/iacm` tools checkout during branch testing. The verification stage uses its own stage network and starts services there.
 
 A service can declare its test infrastructure in `manifest.yaml` at the root of its repository. The pipeline starts every entry under `services` in a container on the current Harness stage network before the tests run. Each entry supplies a Docker `image` and can specify `environment` string values, a `command` argument list, and a `healthcheck` command list. The pipeline waits for configured health checks and Harness cleans up the containers with the stage. The manifest can omit `services` or be absent when tests need no sidecars.
 

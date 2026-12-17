@@ -1,0 +1,107 @@
+# Dynamic CI pipeline: render only the operation selected by env/workspace/action.
+pipeline:
+  name: Infrastructure Operations via CI
+  # Retain this identifier to update the pipeline already imported in Harness.
+  identifier: ministack_eks_via_ci
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  allowStageExecutions: false
+  variables:
+    - name: env
+      type: String
+      value: <+input>.default(local).allowedValues(local,sit,prod)
+    - name: workspace
+      type: String
+      value: <+input>.default(ministack)
+    - name: action
+      type: String
+      value: <+input>.default(plan).allowedValues(plan,apply,destroy)
+  stages:
+    - stage:
+        name: Prepare infrastructure execution
+        identifier: prepare_infrastructure
+        type: CI
+        timeout: 10m
+        delegateSelectors:
+          - macos-arm64
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
+        spec:
+          cloneCodebase: false
+          platform:
+            os: MacOS
+            arch: Arm64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout pipeline renderer
+                  identifier: checkout_renderer
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    cloneDirectory: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
+                  name: Initialize SHA-256 GitOps checkout
+                  identifier: init_gitops
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    command: |-
+                      set -euo pipefail
+                      git init --object-format=sha256 infras
+                      git -C infras remote add origin https://github.com/ATARDENT/infras.git
+              - step:
+                  name: Checkout GitOps workspace profiles
+                  identifier: checkout_profiles
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: infras
+                    cloneDirectory: infras
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
+                  name: Render selected workspace
+                  identifier: render_workspace
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6
+                    shell: Bash
+                    envVariables:
+                      ENV: <+pipeline.variables.env>
+                      WORKSPACE: <+pipeline.variables.workspace>
+                      ACTION: <+pipeline.variables.action>
+                    command: |-
+                      set -euo pipefail
+                      DYNAMIC_PIPELINE=$(python3 pipelines/harness/iacm/render-execution.py)
+                      export DYNAMIC_PIPELINE
+                    outputVariables:
+                      - name: DYNAMIC_PIPELINE
+    - stage:
+        name: Execute selected workspace
+        identifier: execute_workspace
+        type: Dynamic
+        spec:
+          source: <+pipeline.stages.prepare_infrastructure.spec.execution.steps.render_workspace.output.outputVariables.DYNAMIC_PIPELINE>

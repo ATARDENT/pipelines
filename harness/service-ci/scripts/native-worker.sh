@@ -25,6 +25,7 @@ health=${SERVICE_HEALTH_PATH:-/actuator/health}
 cd "$checkout"
 gradle=(bash ./gradlew --no-daemon --no-configuration-cache --console=plain)
 "${gradle[@]}" -I "$root/service.init.gradle" -DserviceCiInventory=true -DserviceCiStaticNative=true \
+    -PnativeBuild=true \
     nativeCompile nativeTest nativeComponentTest cyclonedxDirectBom
 
 binary=$(realpath "$binary")

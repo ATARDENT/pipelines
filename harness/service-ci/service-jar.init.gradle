@@ -1,0 +1,16 @@
+gradle.projectsEvaluated {
+    if (gradle.parent != null) {
+        return
+    }
+    def service = gradle.rootProject
+    if (!service.plugins.hasPlugin('org.springframework.boot') || !service.plugins.hasPlugin('java')) {
+        throw new GradleException('Service CI expects a root Spring Boot Java project.')
+    }
+    def bootJar = service.tasks.named('bootJar')
+    service.tasks.register('serviceCiJar', Copy) {
+        dependsOn bootJar
+        from(bootJar.flatMap { it.archiveFile })
+        into new File(System.getProperty('serviceCiOutput'))
+        rename { 'service.jar' }
+    }
+}
