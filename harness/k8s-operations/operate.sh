@@ -94,6 +94,8 @@ case "$ACTION" in
     fi
     ;;
   scale-deployment)
+    echo "Initial $WORKLOAD_KIND/$WORKLOAD_NAME state:"
+    kubectl -n "$NAMESPACE" get "$WORKLOAD_KIND" "$WORKLOAD_NAME" -o wide
     kubectl -n "$NAMESPACE" scale "$WORKLOAD_KIND/$WORKLOAD_NAME" --replicas="$REPLICAS"
     echo "Waiting for $WORKLOAD_KIND/$WORKLOAD_NAME to reach $REPLICAS available replicas"
     attempt=0
