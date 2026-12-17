@@ -32,5 +32,6 @@ namespace matches GitOps, and verifies the workload exists before acting.
 Argo Rollouts `spec.restartAt` for a Rollout. `restart-pods` deletes only pods
 whose ReplicaSets are owned by the selected workload, allowing its controller
 to replace them. `destroy-deployment` deletes the selected workload resource;
-it does not destroy its namespace, Services, Secrets, or cluster. Scaling sets
-the workload replica count.
+it does not destroy its namespace, Services, Secrets, or cluster. Scaling waits
+for the controller to report the requested number of current, ready, and
+available replicas before the pipeline succeeds.

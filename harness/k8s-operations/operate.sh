@@ -95,7 +95,28 @@ case "$ACTION" in
     ;;
   scale-deployment)
     kubectl -n "$NAMESPACE" scale "$WORKLOAD_KIND/$WORKLOAD_NAME" --replicas="$REPLICAS"
-    kubectl -n "$NAMESPACE" get "$WORKLOAD_KIND" "$WORKLOAD_NAME" -o wide
+    echo "Waiting for $WORKLOAD_KIND/$WORKLOAD_NAME to reach $REPLICAS available replicas"
+    attempt=0
+    while [ "$attempt" -lt 120 ]; do
+      state=$(kubectl -n "$NAMESPACE" get "$WORKLOAD_KIND" "$WORKLOAD_NAME" -o json)
+      counts=$(printf '%s' "$state" | jq -r '[.metadata.generation, (.status.observedGeneration // 0), .spec.replicas, (.status.replicas // 0), (.status.readyReplicas // 0), (.status.availableReplicas // 0)] | @tsv')
+      read -r generation observed desired current ready available <<COUNTS
+$counts
+COUNTS
+      if [ "$observed" -ge "$generation" ] && [ "$desired" -eq "$REPLICAS" ] &&
+         [ "$current" -eq "$REPLICAS" ] && [ "$ready" -eq "$REPLICAS" ] &&
+         [ "$available" -eq "$REPLICAS" ]; then
+        echo "Scale complete: desired=$desired current=$current ready=$ready available=$available"
+        kubectl -n "$NAMESPACE" get "$WORKLOAD_KIND" "$WORKLOAD_NAME" -o wide
+        break
+      fi
+      if [ $((attempt % 6)) -eq 0 ]; then
+        echo "Reconciling: desired=$desired current=$current ready=$ready available=$available"
+      fi
+      attempt=$((attempt + 1))
+      [ "$attempt" -lt 120 ] || fail "Timed out waiting for $REPLICAS available replicas"
+      sleep 5
+    done
     ;;
   restart-pods)
     # Keep only pods whose ReplicaSet is owned by the selected workload.
