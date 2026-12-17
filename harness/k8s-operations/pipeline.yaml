@@ -1,0 +1,112 @@
+# Kubernetes operations run entirely in Harness CI. Target mapping lives in infras.
+pipeline:
+  name: Kubernetes Operations via CI
+  identifier: kubernetes_operations_via_ci
+  projectIdentifier: Project_Shifu
+  orgIdentifier: default
+  allowStageExecutions: false
+  variables:
+    - name: env
+      type: String
+      value: <+input>.default(local).allowedValues(local,sit,prod)
+    - name: service
+      type: String
+      value: <+input>.default(ms_trans_event_notif)
+    - name: action
+      type: String
+      value: <+input>.allowedValues(destroy-deployment,restart-deployment,scale-deployment,restart-pods)
+    - name: namespace
+      type: String
+      value: <+input>
+    - name: replicas
+      type: String
+      description: Required for scale-deployment; ignored for other actions.
+      value: <+input>.default("")
+    - name: kubeconfigBase64
+      type: Secret
+      required: false
+      value: <+input>
+  stages:
+    - stage:
+        name: Operate selected Kubernetes workload
+        identifier: operate_workload
+        type: CI
+        timeout: 20m
+        delegateSelectors: [macos-arm64]
+        variables:
+          - name: HARNESS_CI_INTERNAL_ROUTE_TO_RUNNER
+            type: String
+            value: "true"
+          - name: HARNESS_WORKDIR
+            type: String
+            value: /tmp
+        spec:
+          cloneCodebase: false
+          platform:
+            os: MacOS
+            arch: Arm64
+          runtime:
+            type: Docker
+            spec: {}
+          execution:
+            steps:
+              - step:
+                  name: Checkout operations runner
+                  identifier: checkout_runner
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: pipelines
+                    cloneDirectory: pipelines
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
+                  name: Initialize SHA-256 GitOps checkout
+                  identifier: init_gitops
+                  type: Run
+                  timeout: 2m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: alpine:3.20
+                    shell: Sh
+                    command: |-
+                      set -eu
+                      apk add --no-cache git
+                      git init --object-format=sha256 infras
+                      git -C infras remote add origin https://github.com/ATARDENT/infras.git
+              - step:
+                  name: Checkout GitOps operations profiles
+                  identifier: checkout_gitops
+                  type: GitClone
+                  timeout: 5m
+                  spec:
+                    connectorRef: githubconnector
+                    repoName: infras
+                    cloneDirectory: infras
+                    build:
+                      type: branch
+                      spec:
+                        branch: feat/iacm
+              - step:
+                  name: Run selected operation
+                  identifier: operate
+                  type: Run
+                  timeout: 15m
+                  spec:
+                    connectorRef: dockerhubconnector
+                    image: alpine:3.20
+                    shell: Sh
+                    envVariables:
+                      ENV: <+pipeline.variables.env>
+                      SERVICE: <+pipeline.variables.service>
+                      ACTION: <+pipeline.variables.action>
+                      NAMESPACE: <+pipeline.variables.namespace>
+                      REPLICAS: <+pipeline.variables.replicas>
+                      KUBECONFIG_B64: <+pipeline.variables.kubeconfigBase64>
+                    command: |-
+                      set -eu
+                      apk add --no-cache aws-cli kubectl jq
+                      sh pipelines/harness/k8s-operations/operate.sh
