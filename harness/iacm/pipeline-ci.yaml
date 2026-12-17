@@ -53,7 +53,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: feat/iacm
+                        branch: main
               - step:
                   name: Initialize SHA-256 GitOps checkout
                   identifier: init_gitops

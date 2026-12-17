@@ -3,7 +3,7 @@
 Import `pipeline.yaml` into Harness project `Project_Shifu`. This is a CI
 pipeline using the `macos-arm64` delegate, `githubconnector`, and
 `dockerhubconnector` already used by Service CD. The runner and GitOps checkout
-currently use the `feat/iacm` branches, matching the existing CI pipelines.
+use `main` for pipeline scripts and `feat/iacm` for GitOps profiles.
 
 | Input | Purpose |
 | --- | --- |

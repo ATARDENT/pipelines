@@ -70,23 +70,23 @@ def run_step(name, identifier, image, command, env_vars=None, timeout="10m", she
     return step(name, identifier, "Run", spec, timeout)
 
 
-def git_clone(name, identifier, repo, directory):
+def git_clone(name, identifier, repo, directory, branch):
     return step(name, identifier, "GitClone", {
         "connectorRef": "githubconnector", "repoName": repo,
         "cloneDirectory": directory,
-        "build": {"type": "branch", "spec": {"branch": "feat/iacm"}},
+        "build": {"type": "branch", "spec": {"branch": branch}},
     }, "5m")
 
 
 def checkout_steps():
     return [
-        git_clone("Checkout pipeline scripts", "checkout_scripts", "pipelines", "pipelines"),
+        git_clone("Checkout pipeline scripts", "checkout_scripts", "pipelines", "pipelines", "main"),
         run_step("Initialize SHA-256 GitOps checkout", "init_gitops", PYTHON_IMAGE,
                  "set -eu\ngit init --object-format=sha256 infras\n"
                  "git -C infras remote add origin https://github.com/ATARDENT/infras.git\n"
                  'test "$(git -C infras rev-parse --show-object-format)" = sha256',
                  shell="Bash", timeout="2m"),
-        git_clone("Checkout GitOps source", "checkout_gitops", "infras", "infras"),
+        git_clone("Checkout GitOps source", "checkout_gitops", "infras", "infras", "feat/iacm"),
         run_step("Validate workspace profile", "validate_workspace", PYTHON_IMAGE,
                  'set -eu\ntest -f "infras/workspaces/$ENV/$WORKSPACE.conf"\n'
                  'test "$(git -C infras rev-parse --show-object-format)" = sha256',

@@ -64,7 +64,7 @@ runner where to copy its output for Terraform. New providers can also use
 normal provider environment variables without a setup script.
 The `infras` repository uses SHA-256 Git objects, so the pipeline initializes
 that checkout before Harness GitClone fetches it. The `githubconnector` must
-be able to read both repositories on `feat/iacm` while this flow is tested.
+be able to read `pipelines` on `main` and `infras` on `feat/iacm`.
 
 ## Local MiniStack
 

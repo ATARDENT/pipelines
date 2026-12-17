@@ -42,7 +42,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: feat/iacm
+                        branch: main
               - step:
                   name: Pause NGINX canary
                   identifier: prepare
@@ -115,7 +115,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: feat/iacm
+                        branch: main
               - step:
                   name: Promote and verify
                   identifier: promote

@@ -204,7 +204,7 @@ pipeline:
                     build:
                       type: branch
                       spec:
-                        branch: feat/iacm
+                        branch: main
                     depth: 1
                     cloneDirectory: service-ci/tools
               - step:
