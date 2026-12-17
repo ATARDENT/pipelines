@@ -26,13 +26,10 @@ unset NAMESPACE CLUSTER_KIND MINISTACK_CLUSTER WORKLOAD_KIND WORKLOAD_NAME
 [ "$requested_namespace" = "$NAMESPACE" ] || fail "Namespace does not match GitOps profile: $NAMESPACE"
 case "$WORKLOAD_KIND" in deployment|rollout) ;; *) fail 'Unsupported workload kind' ;; esac
 case "$WORKLOAD_NAME" in ''|[!a-z0-9]*|*[!a-z0-9-]*|*-) fail 'Invalid workload name' ;; esac
-case "$ACTION" in
-  scale-deployment)
-    case "${REPLICAS:-}" in ''|*[!0-9]*) fail 'Scale needs a nonnegative integer replica count' ;; esac
-    [ "$REPLICAS" -le 10000 ] || fail 'Replica count exceeds 10000'
-    ;;
-  *) [ -z "${REPLICAS:-}" ] || fail 'Replica count is only used for scale-deployment' ;;
-esac
+if [ "$ACTION" = scale-deployment ]; then
+  case "${REPLICAS:-}" in ''|*[!0-9]*) fail 'Scale needs a nonnegative integer replica count' ;; esac
+  [ "$REPLICAS" -le 10000 ] || fail 'Replica count exceeds 10000'
+fi
 
 export KUBECONFIG="$workspace/.k8s-operations-kubeconfig"
 trap 'rm -f "$KUBECONFIG"' EXIT HUP INT TERM
