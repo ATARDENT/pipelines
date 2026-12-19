@@ -14,15 +14,34 @@ gitops="$workspace/infras"
 profile="$gitops/deployments/$ENV/$SERVICE.conf"
 [ -f "$profile" ] || { echo "No GitOps deployment profile: $ENV/$SERVICE" >&2; exit 2; }
 . "$profile"
-: "${MANIFEST:?Profile needs MANIFEST}"
 : "${NAMESPACE:?Profile needs NAMESPACE}"
 : "${ROLLOUT:?Profile needs ROLLOUT}"
 : "${IMAGE_REPOSITORY:?Profile needs IMAGE_REPOSITORY}"
 : "${CLUSTER_KIND:?Profile needs CLUSTER_KIND}"
-case "$MANIFEST" in deployments/*) ;; *) echo 'Manifest must be under deployments/' >&2; exit 2 ;; esac
-manifest=$(CDPATH= cd -- "$(dirname -- "$gitops/$MANIFEST")" && pwd -P)/$(basename -- "$MANIFEST")
-case "$manifest" in "$gitops"/deployments/*) ;; *) echo 'Manifest escapes GitOps repository' >&2; exit 2 ;; esac
-[ -f "$manifest" ] || { echo "Missing manifest: $MANIFEST" >&2; exit 2; }
+gitops_path() {
+  case "$1" in deployments/*) ;; *) echo 'Deployment path must be under deployments/' >&2; exit 2 ;; esac
+  resolved=$(CDPATH= cd -- "$(dirname -- "$gitops/$1")" && pwd -P)/$(basename -- "$1")
+  case "$resolved" in "$gitops"/deployments/*) ;; *) echo 'Deployment path escapes GitOps repository' >&2; exit 2 ;; esac
+  [ -e "$resolved" ] || { echo "Missing GitOps path: $1" >&2; exit 2; }
+  printf '%s\n' "$resolved"
+}
+deploy_method=${DEPLOY_METHOD:-manifest}
+case "$deploy_method" in
+  manifest)
+    : "${MANIFEST:?Profile needs MANIFEST}"
+    manifest=$(gitops_path "$MANIFEST")
+    [ -f "$manifest" ] || exit 2
+    ;;
+  helm)
+    : "${CHART:?Profile needs CHART}"
+    : "${VALUES:?Profile needs VALUES}"
+    : "${HELM_RELEASE:?Profile needs HELM_RELEASE}"
+    chart=$(gitops_path "$CHART")
+    values=$(gitops_path "$VALUES")
+    [ -f "$chart/Chart.yaml" ] && [ -f "$values" ] || { echo 'Invalid Helm chart or values path' >&2; exit 2; }
+    ;;
+  *) echo "Unsupported deployment method: $deploy_method" >&2; exit 2 ;;
+esac
 case "$IMAGE" in
   "$IMAGE_REPOSITORY"@sha256:*)
     digest=${IMAGE#*@sha256:}
@@ -45,10 +64,12 @@ fi
 export KUBECONFIG="$workspace/.service-cd-kubeconfig"
 plugin="$workspace/kubectl-argo-rollouts"
 kubectl_bin="$workspace/kubectl"
+helm_bin="$workspace/helm"
+helm_archive="$workspace/helm.tar.gz"
 port_forward_pid=
 cleanup() {
   if [ -n "$port_forward_pid" ]; then kill "$port_forward_pid" 2>/dev/null || true; fi
-  rm -f "$KUBECONFIG" "$plugin" "$kubectl_bin" "$kubectl_bin.sha256" "$workspace/.service-cd-port-forward.log"
+  rm -f "$KUBECONFIG" "$plugin" "$kubectl_bin" "$kubectl_bin.sha256" "$helm_bin" "$helm_archive" "$helm_archive.sha256sum" "$workspace/.service-cd-port-forward.log"
 }
 trap cleanup EXIT
 case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo 'Unsupported architecture' >&2; exit 2 ;; esac
@@ -61,6 +82,28 @@ expected=$(cat "$kubectl_bin.sha256")
 printf '%s  %s\n' "$expected" "$kubectl_bin" | sha256sum -c - >/dev/null
 chmod 755 "$kubectl_bin"
 PATH="$workspace:$PATH"; export PATH
+install_helm() {
+  helm_version=${HELM_VERSION:-v4.3.1}
+  printf '%s' "$helm_version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo 'Invalid HELM_VERSION' >&2; exit 2; }
+  helm_url="https://get.helm.sh/helm-$helm_version-linux-$arch.tar.gz"
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 180 -o "$helm_archive" "$helm_url"
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 -o "$helm_archive.sha256sum" "$helm_url.sha256sum"
+  expected=$(cut -d ' ' -f 1 "$helm_archive.sha256sum")
+  printf '%s  %s\n' "$expected" "$helm_archive" | sha256sum -c - >/dev/null
+  python3 - "$helm_archive" "$helm_bin" "$arch" <<'PY'
+import shutil
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    source = archive.extractfile(f"linux-{sys.argv[3]}/helm")
+    if source is None:
+        raise SystemExit("Helm binary missing from archive")
+    with source, open(sys.argv[2], "wb") as target:
+        shutil.copyfileobj(source, target)
+PY
+  chmod 755 "$helm_bin"
+}
 case "$CLUSTER_KIND" in
   ministack)
     : "${MINISTACK_CLUSTER:?Profile needs MINISTACK_CLUSTER}"
@@ -160,7 +203,20 @@ smoke() {
 
 case "${1:-}" in
   prepare)
-    sed "s|IMAGE_REPLACE|$deployed_image|g" "$manifest" | kubectl apply -f -
+    case "$deploy_method" in
+      manifest)
+        sed "s|IMAGE_REPLACE|$deployed_image|g" "$manifest" | kubectl apply -f -
+        ;;
+      helm)
+        install_helm
+        case "${ADOPT_EXISTING:-false}" in true|false) ;; *) echo 'ADOPT_EXISTING must be true or false' >&2; exit 2 ;; esac
+        helm lint "$chart" -f "$values" --set-string "image.ref=$deployed_image"
+        set -- upgrade --install "$HELM_RELEASE" "$chart" --namespace "$NAMESPACE" \
+          -f "$values" --set-string "image.ref=$deployed_image"
+        if [ "${ADOPT_EXISTING:-false}" = true ]; then set -- "$@" --take-ownership; fi
+        helm "$@"
+        ;;
+    esac
     wait_ready_or_paused
     if [ "$(phase)" = Paused ]; then smoke "${CANARY_SERVICE:?Profile needs CANARY_SERVICE}";
     else smoke "${STABLE_SERVICE:?Profile needs STABLE_SERVICE}"; fi

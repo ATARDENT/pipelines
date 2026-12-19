@@ -15,6 +15,10 @@ pipeline:
     - name: image
       type: String
       value: <+input>
+    - name: adoptExisting
+      type: String
+      description: Use true once to adopt an existing kubectl-managed workload into Helm.
+      value: <+input>.default(false).allowedValues(false,true)
     - name: kubeconfigBase64
       type: Secret
       required: false
@@ -127,6 +131,7 @@ pipeline:
                       ENV: <+pipeline.variables.env>
                       SERVICE: <+pipeline.variables.service>
                       IMAGE: <+pipeline.variables.image>
+                      ADOPT_EXISTING: <+pipeline.variables.adoptExisting>
                       KUBECONFIG_B64: <+pipeline.variables.kubeconfigBase64>
                     command: |-
                       set -eu

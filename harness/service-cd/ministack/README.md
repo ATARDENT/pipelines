@@ -2,7 +2,7 @@
 
 All infrastructure is installed through [IaCM CI](../../iacm/pipeline-ci.yaml).
 Use the [reusable Service CD CI pipeline](../pipeline-ci.yaml). The application
-Rollout manifest and target profile live in `ATARDENT/infras/deployments/local/`.
+Helm chart and target profile live in `ATARDENT/infras/deployments/`.
 
 Run these pipelines in order:
 
@@ -19,11 +19,14 @@ Run these pipelines in order:
    `atardent/ms_trans_event_notif:s-<service UUID>`.
 5. Import `harness/service-cd/pipeline-ci.yaml` into Harness and run it with
    `env=local`, `service=ms_trans_event_notif`, and `image` set to the published
-   Service CI tag or digest. Leave `kubeconfigBase64` empty. The first run
-   creates the healthy baseline; a changed image pauses at the 25% canary for
-   approval before promotion.
+   Service CI tag or digest. Leave `kubeconfigBase64` empty. If this is the
+   existing kubectl-managed Rollout, use its current image and set
+   `adoptExisting=true` for this run only. Later runs use
+   `adoptExisting=false`; a changed image pauses at the 25% canary before
+   promotion. The local chart currently uses two replicas, so Argo rounds that
+   weight to a whole pod; it is not exactly 25% of requests.
 
-The image repository must be readable by the MiniStack node. No VKE
+The pipeline mirrors the selected image to MiniStack's local ECR. No VKE
 kubeconfig, Harness Kubernetes Service, or manually created database Secret is
 needed. The database uses `emptyDir` and fixture credentials; deleting its
 pod loses all test data. This is only for the local MiniStack experiment.
